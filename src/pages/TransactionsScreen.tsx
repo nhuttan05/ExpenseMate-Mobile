@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -21,15 +21,29 @@ interface TransactionsScreenProps {
 export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigation }) => {
   const dispatch = useAppDispatch();
   const { transactions, filterType, searchQuery } = useAppSelector((state) => state.expense);
+  const PAGE_SIZE = 5;
+  const [currentPage, setCurrentPage] = useState(1);
 
-  const filteredTransactions = transactions.filter((tx) => {
-    const matchesType = filterType === 'ALL' || tx.type === filterType;
-    const matchesSearch =
-      tx.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tx.category.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (tx.note && tx.note.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesType && matchesSearch;
-  });
+  const filteredTransactions = useMemo(
+    () =>
+      transactions.filter((tx) => {
+        const matchesType = filterType === 'ALL' || tx.type === filterType;
+        const matchesSearch =
+          tx.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          tx.category.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          (tx.note && tx.note.toLowerCase().includes(searchQuery.toLowerCase()));
+        return matchesType && matchesSearch;
+      }),
+    [transactions, filterType, searchQuery]
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredTransactions.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  const paginatedTransactions = useMemo(() => {
+    const start = (safeCurrentPage - 1) * PAGE_SIZE;
+    return filteredTransactions.slice(start, start + PAGE_SIZE);
+  }, [filteredTransactions, safeCurrentPage]);
 
   const totalIncome = filteredTransactions
     .filter((t) => t.type === 'INCOME')
@@ -43,6 +57,14 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
     <ScreenContainer>
       {/* Header */}
       <View style={styles.header}>
+        <TouchableOpacity
+          style={styles.headerIconBtn}
+          onPress={() => navigation.goBack()}
+          activeOpacity={0.7}
+          accessibilityLabel="Quay lại"
+        >
+          <MaterialIcons name="arrow-back" size={22} color={Colors.textPrimary} />
+        </TouchableOpacity>
         <Text style={styles.headerTitle}>Lịch sử giao dịch</Text>
         <TouchableOpacity
           style={styles.headerIconBtn}
@@ -61,10 +83,18 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
             placeholder="Tìm theo tên, danh mục, ghi chú..."
             placeholderTextColor={Colors.textMuted}
             value={searchQuery}
-            onChangeText={(text) => dispatch(setSearchQuery(text))}
+            onChangeText={(text) => {
+              setCurrentPage(1);
+              dispatch(setSearchQuery(text));
+            }}
           />
           {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => dispatch(setSearchQuery(''))}>
+            <TouchableOpacity
+              onPress={() => {
+                setCurrentPage(1);
+                dispatch(setSearchQuery(''));
+              }}
+            >
               <MaterialIcons name="close" size={18} color={Colors.textMuted} />
             </TouchableOpacity>
           )}
@@ -74,7 +104,10 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
         <View style={styles.tabContainer}>
           <TouchableOpacity
             style={[styles.tabItem, filterType === 'ALL' && styles.tabItemActive]}
-            onPress={() => dispatch(setFilterType('ALL'))}
+            onPress={() => {
+              setCurrentPage(1);
+              dispatch(setFilterType('ALL'));
+            }}
           >
             <Text style={[styles.tabText, filterType === 'ALL' && styles.tabTextActive]}>
               Tất cả ({transactions.length})
@@ -82,7 +115,10 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabItem, filterType === 'EXPENSE' && styles.tabItemActive]}
-            onPress={() => dispatch(setFilterType('EXPENSE'))}
+            onPress={() => {
+              setCurrentPage(1);
+              dispatch(setFilterType('EXPENSE'));
+            }}
           >
             <Text style={[styles.tabText, filterType === 'EXPENSE' && styles.tabTextActive]}>
               Khoản chi
@@ -90,7 +126,10 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabItem, filterType === 'INCOME' && styles.tabItemActive]}
-            onPress={() => dispatch(setFilterType('INCOME'))}
+            onPress={() => {
+              setCurrentPage(1);
+              dispatch(setFilterType('INCOME'));
+            }}
           >
             <Text style={[styles.tabText, filterType === 'INCOME' && styles.tabTextActive]}>
               Khoản thu
@@ -126,9 +165,9 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
           </View>
         ) : (
           <AnimatedCard delay={100} style={[styles.listCard, Shadows.card]}>
-            {filteredTransactions.map((tx, index) => {
+            {paginatedTransactions.map((tx, index) => {
               const isIncome = tx.type === 'INCOME';
-              const isLast = index === filteredTransactions.length - 1;
+              const isLast = index === paginatedTransactions.length - 1;
               return (
                 <TouchableOpacity
                   key={tx.id}
@@ -172,6 +211,59 @@ export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigati
                 </TouchableOpacity>
               );
             })}
+
+            {filteredTransactions.length > PAGE_SIZE && (
+              <View style={styles.paginationRow}>
+                <TouchableOpacity
+                  style={[styles.paginationBtn, safeCurrentPage <= 1 && styles.paginationBtnDisabled]}
+                  onPress={() => setCurrentPage(Math.max(1, safeCurrentPage - 1))}
+                  disabled={safeCurrentPage <= 1}
+                  activeOpacity={0.7}
+                >
+                  <MaterialIcons
+                    name="chevron-left"
+                    size={18}
+                    color={safeCurrentPage <= 1 ? Colors.textMuted : Colors.primary}
+                  />
+                  <Text
+                    style={[
+                      styles.paginationBtnText,
+                      safeCurrentPage <= 1 && { color: Colors.textMuted },
+                    ]}
+                  >
+                    Trước
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={styles.paginationInfo}>
+                  Trang {safeCurrentPage}/{totalPages}
+                </Text>
+
+                <TouchableOpacity
+                  style={[
+                    styles.paginationBtn,
+                    safeCurrentPage >= totalPages && styles.paginationBtnDisabled,
+                  ]}
+                  onPress={() => setCurrentPage(Math.min(totalPages, safeCurrentPage + 1))}
+                  disabled={safeCurrentPage >= totalPages}
+                  activeOpacity={0.7}
+                >
+                  <Text
+                    style={[
+                      styles.paginationBtnText,
+                      safeCurrentPage >= totalPages && { color: Colors.textMuted },
+                    ]}
+                  >
+                    Sau
+                  </Text>
+                  <MaterialIcons
+                    name="chevron-right"
+                    size={18}
+                    color={safeCurrentPage >= totalPages ? Colors.textMuted : Colors.primary}
+                  />
+                </TouchableOpacity>
+              </View>
+            )}
           </AnimatedCard>
         )}
 
@@ -348,5 +440,35 @@ const styles = StyleSheet.create({
     marginTop: 4,
     textAlign: 'center',
     paddingHorizontal: Spacing.xl,
+  },
+  paginationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: '#F4F5FA',
+  },
+  paginationBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.md,
+  },
+  paginationBtnDisabled: {
+    opacity: 0.45,
+  },
+  paginationBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.primary,
+  },
+  paginationInfo: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
   },
 });

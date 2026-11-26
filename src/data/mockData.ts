@@ -834,6 +834,10 @@ export interface AccountDataStore {
   transactions: Transaction[];
   budgets: Budget[];
   jars: JarEnvelope[];
+  recurring?: RecurringTransaction[];
+  debts?: DebtLoanItem[];
+  scenarios?: WhatIfScenario[];
+  challenges?: FinancialChallenge[];
 }
 
 export const accountStores: Record<string, AccountDataStore> = {
@@ -843,6 +847,10 @@ export const accountStores: Record<string, AccountDataStore> = {
     transactions: initialTransactions,
     budgets: initialBudgets,
     jars: initialJars,
+    recurring: initialRecurring,
+    debts: initialDebts,
+    scenarios: initialScenarios,
+    challenges: initialChallenges,
   },
   usr_002: {
     user: mockUser2,

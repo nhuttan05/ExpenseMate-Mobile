@@ -34,6 +34,9 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
   const [note, setNote] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<Category>(categories[0]);
   const [selectedWalletId, setSelectedWalletId] = useState<string>(wallets[0]?.id || 'wallet_vcb');
+  const effectiveWalletId = wallets.some((w) => w.id === selectedWalletId)
+    ? selectedWalletId
+    : wallets[0]?.id || 'wallet_vcb';
   const [selectedJarCode, setSelectedJarCode] = useState<JarCode>('NEC');
   const [aiNaturalInput, setAiNaturalInput] = useState('');
   const [aiSuggested, setAiSuggested] = useState(false);
@@ -109,7 +112,7 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
       return;
     }
 
-    const selectedWallet = wallets.find((w) => w.id === selectedWalletId);
+    const selectedWallet = wallets.find((w) => w.id === effectiveWalletId);
 
     setSaving(true);
     try {
@@ -122,7 +125,7 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
           date: new Date().toISOString().split('T')[0],
           formattedTime: 'Vừa xong',
           paymentMethod: selectedWallet?.name || 'Tiền mặt',
-          walletId: selectedWalletId,
+          walletId: effectiveWalletId,
           jarCode: type === 'EXPENSE' ? selectedJarCode : undefined,
           note: note.trim() || undefined,
         })
@@ -278,7 +281,7 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
           <Text style={styles.inputLabel}>NGUỒN TIỀN / VÍ TRỪ TIỀN</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.walletsRow}>
             {wallets.map((w) => {
-              const isSelected = selectedWalletId === w.id;
+              const isSelected = effectiveWalletId === w.id;
               return (
                 <TouchableOpacity
                   key={w.id}

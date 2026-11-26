@@ -37,9 +37,72 @@ let memoryDebts: DebtLoanItem[] = [...initialDebts];
 let memoryScenarios: WhatIfScenario[] = [...initialScenarios];
 let memoryChallenges: FinancialChallenge[] = [...initialChallenges];
 
+const WEB_STORE_PREFIX = 'expensemate_web_store_';
+
+interface WebPersistedStore {
+  transactions: Transaction[];
+  wallets: Wallet[];
+  budgets: Budget[];
+  jars: JarEnvelope[];
+  recurring: RecurringTransaction[];
+  debts: DebtLoanItem[];
+  scenarios: WhatIfScenario[];
+  challenges: FinancialChallenge[];
+}
+
+const loadWebStore = (userId: string): WebPersistedStore | null => {
+  if (Platform.OS !== 'web') return null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(`${WEB_STORE_PREFIX}${userId}`);
+      if (!raw) return null;
+      return JSON.parse(raw) as WebPersistedStore;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const saveWebStore = (userId: string = currentActiveUserId): void => {
+  if (Platform.OS !== 'web') return;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const payload: WebPersistedStore = {
+        transactions: memoryTransactions,
+        wallets: memoryWallets,
+        budgets: memoryBudgets,
+        jars: memoryJars,
+        recurring: memoryRecurring,
+        debts: memoryDebts,
+        scenarios: memoryScenarios,
+        challenges: memoryChallenges,
+      };
+      window.localStorage.setItem(`${WEB_STORE_PREFIX}${userId}`, JSON.stringify(payload));
+    }
+  } catch {
+    // Ignore storage quota errors on web
+  }
+};
+
+const applyWebStoreToMemory = (persisted: WebPersistedStore) => {
+  memoryTransactions = persisted.transactions || [];
+  memoryWallets = persisted.wallets || [];
+  memoryBudgets = persisted.budgets || [];
+  memoryJars = persisted.jars || [];
+  memoryRecurring = persisted.recurring || [];
+  memoryDebts = persisted.debts || [];
+  memoryScenarios = persisted.scenarios || [];
+  memoryChallenges = persisted.challenges || [];
+};
+
 const initializeDatabase = async (): Promise<void> => {
   if (Platform.OS === 'web') {
-    console.log('[Database] Web platform: using reactive in-memory storage');
+    const persisted = loadWebStore(currentActiveUserId);
+    if (persisted) {
+      applyWebStoreToMemory(persisted);
+    }
+    console.log('[Database] Web platform: using reactive persistent storage');
     return;
   }
 
@@ -338,6 +401,12 @@ export const fetchAllTransactions = async (): Promise<Transaction[]> => {
 export const insertTransaction = async (tx: Transaction): Promise<void> => {
   await initDatabase();
   memoryTransactions = [tx, ...memoryTransactions];
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].transactions = [
+      tx,
+      ...accountStores[currentActiveUserId].transactions,
+    ];
+  }
 
   // Auto update wallet balance
   if (tx.walletId) {
@@ -348,7 +417,10 @@ export const insertTransaction = async (tx: Transaction): Promise<void> => {
     await updateWalletBalance(tx.targetWalletId, tx.amount);
   }
 
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `INSERT INTO transactions (id, title, amount, type, categoryId, categoryName, categoryIcon, categoryColor, categoryBg, date, formattedTime, paymentMethod, walletId, targetWalletId, jarCode, note)
@@ -379,8 +451,29 @@ export const insertTransaction = async (tx: Transaction): Promise<void> => {
 
 export const updateTransaction = async (tx: Transaction): Promise<void> => {
   await initDatabase();
+  const previous = memoryTransactions.find((t) => t.id === tx.id);
   memoryTransactions = memoryTransactions.map((t) => (t.id === tx.id ? tx : t));
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].transactions = accountStores[currentActiveUserId].transactions.map((t) =>
+      t.id === tx.id ? tx : t
+    );
+  }
+
+  if (previous) {
+    if (previous.walletId) {
+      const prevDelta = previous.type === 'INCOME' ? previous.amount : -previous.amount;
+      await updateWalletBalance(previous.walletId, -prevDelta);
+    }
+    if (tx.walletId) {
+      const nextDelta = tx.type === 'INCOME' ? tx.amount : -tx.amount;
+      await updateWalletBalance(tx.walletId, nextDelta);
+    }
+  }
+
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `UPDATE transactions SET title = ?, amount = ?, type = ?, categoryId = ?, categoryName = ?, categoryIcon = ?, categoryColor = ?, categoryBg = ?, date = ?, formattedTime = ?, paymentMethod = ?, walletId = ?, targetWalletId = ?, jarCode = ?, note = ? WHERE id = ?`,
@@ -410,8 +503,28 @@ export const updateTransaction = async (tx: Transaction): Promise<void> => {
 
 export const deleteTransaction = async (id: string): Promise<void> => {
   await initDatabase();
+  const previous = memoryTransactions.find((t) => t.id === id);
   memoryTransactions = memoryTransactions.filter((t) => t.id !== id);
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].transactions = accountStores[currentActiveUserId].transactions.filter(
+      (t) => t.id !== id
+    );
+  }
+
+  if (previous) {
+    if (previous.walletId) {
+      const prevDelta = previous.type === 'INCOME' ? previous.amount : -previous.amount;
+      await updateWalletBalance(previous.walletId, -prevDelta);
+    }
+    if (previous.type === 'TRANSFER' && previous.targetWalletId) {
+      await updateWalletBalance(previous.targetWalletId, -previous.amount);
+    }
+  }
+
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync('DELETE FROM transactions WHERE id = ?', [id]);
   } catch (err) {
@@ -446,7 +559,13 @@ export const fetchAllWallets = async (): Promise<Wallet[]> => {
 export const insertWallet = async (wallet: Wallet): Promise<void> => {
   await initDatabase();
   memoryWallets = [...memoryWallets, wallet];
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].wallets = [...accountStores[currentActiveUserId].wallets, wallet];
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `INSERT INTO wallets (id, name, type, balance, currency, icon, color, backgroundColor, accountNumber, creditLimit, isExcludedFromTotal)
@@ -478,7 +597,10 @@ export const updateWalletBalance = async (walletId: string, deltaAmount: number)
       w.id === walletId ? { ...w, balance: w.balance + deltaAmount } : w
     );
   }
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync('UPDATE wallets SET balance = balance + ? WHERE id = ?', [deltaAmount, walletId]);
   } catch (err) {
@@ -534,7 +656,10 @@ export const setWalletExactBalance = async (
     }
   }
 
-  if (!db || Platform.OS === 'web') return adjustmentTx;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return adjustmentTx;
+  }
 
   try {
     await db.runAsync('UPDATE wallets SET balance = ? WHERE id = ?', [newBalance, walletId]);
@@ -638,7 +763,10 @@ export const updateJarAllocation = async (code: string, newPercentage: number, n
       j.code === code ? { ...j, percentage: newPercentage, allocatedAmount: newAllocated } : j
     );
   }
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync('UPDATE jars SET percentage = ?, allocatedAmount = ? WHERE code = ?', [newPercentage, newAllocated, code]);
   } catch (err) {
@@ -652,7 +780,10 @@ export const updateAllJarsAllocation = async (updatedJars: JarEnvelope[]): Promi
   if (accountStores[currentActiveUserId]) {
     accountStores[currentActiveUserId].jars = updatedJars.map((j) => ({ ...j }));
   }
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     for (const j of updatedJars) {
       await db.runAsync('UPDATE jars SET percentage = ?, allocatedAmount = ?, spentAmount = ? WHERE code = ?', [
@@ -694,7 +825,16 @@ export const fetchAllRecurring = async (): Promise<RecurringTransaction[]> => {
 export const insertRecurring = async (rec: RecurringTransaction): Promise<void> => {
   await initDatabase();
   memoryRecurring = [...memoryRecurring, rec];
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].recurring = [
+      ...(accountStores[currentActiveUserId].recurring || []),
+      rec,
+    ];
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `INSERT INTO recurring_transactions (id, title, amount, type, categoryId, walletId, frequency, dayOfMonth, status, nextDueDate, note)
@@ -711,7 +851,15 @@ export const toggleRecurringStatus = async (id: string): Promise<void> => {
   memoryRecurring = memoryRecurring.map((r) =>
     r.id === id ? { ...r, status: r.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' } : r
   );
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]?.recurring) {
+    accountStores[currentActiveUserId].recurring = accountStores[currentActiveUserId].recurring!.map((r) =>
+      r.id === id ? { ...r, status: r.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE' } : r
+    );
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `UPDATE recurring_transactions SET status = CASE WHEN status = 'ACTIVE' THEN 'PAUSED' ELSE 'ACTIVE' END WHERE id = ?`,
@@ -747,7 +895,13 @@ export const fetchAllDebts = async (): Promise<DebtLoanItem[]> => {
 export const insertDebt = async (debt: DebtLoanItem): Promise<void> => {
   await initDatabase();
   memoryDebts = [debt, ...memoryDebts];
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].debts = [debt, ...(accountStores[currentActiveUserId].debts || [])];
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `INSERT INTO debts_loans (id, personName, amount, type, dueDate, status, note, createdAt, phoneNumber)
@@ -762,7 +916,15 @@ export const insertDebt = async (debt: DebtLoanItem): Promise<void> => {
 export const settleDebt = async (id: string): Promise<void> => {
   await initDatabase();
   memoryDebts = memoryDebts.map((d) => (d.id === id ? { ...d, status: 'SETTLED' } : d));
-  if (!db || Platform.OS === 'web') return;
+  if (accountStores[currentActiveUserId]?.debts) {
+    accountStores[currentActiveUserId].debts = accountStores[currentActiveUserId].debts!.map((d) =>
+      d.id === id ? { ...d, status: 'SETTLED' } : d
+    );
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync("UPDATE debts_loans SET status = 'SETTLED' WHERE id = ?", [id]);
   } catch (err) {
@@ -796,7 +958,10 @@ export const fetchAllScenarios = async (): Promise<WhatIfScenario[]> => {
 export const insertScenario = async (sc: WhatIfScenario): Promise<void> => {
   await initDatabase();
   memoryScenarios = [sc, ...memoryScenarios];
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `INSERT INTO whatif_scenarios (id, title, targetAmount, monthlyPayment, durationMonths, category, impactAssessment, recommendation, feasibilityScore, safeToBuy)
@@ -842,7 +1007,10 @@ export const updateChallengeProgress = async (id: string): Promise<void> => {
     };
   });
 
-  if (!db || Platform.OS === 'web') return;
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
   try {
     await db.runAsync(
       `UPDATE challenges
@@ -928,7 +1096,10 @@ export const restoreDataSnapshot = async (snapshot: DatabaseSnapshot): Promise<b
     if (snapshot.scenarios) memoryScenarios = [...snapshot.scenarios];
     if (snapshot.challenges) memoryChallenges = [...snapshot.challenges];
 
-    if (!db || Platform.OS === 'web') return true;
+    if (!db || Platform.OS === 'web') {
+      saveWebStore();
+      return true;
+    }
 
     await db.execAsync(`
       DELETE FROM transactions;
@@ -998,7 +1169,10 @@ export const resetDatabaseToDefaults = async (): Promise<boolean> => {
     memoryScenarios = initialScenarios.map((s) => ({ ...s }));
     memoryChallenges = initialChallenges.map((c) => ({ ...c }));
 
-    if (!db || Platform.OS === 'web') return true;
+    if (!db || Platform.OS === 'web') {
+      saveWebStore();
+      return true;
+    }
 
     await db.execAsync(`
       DELETE FROM transactions;
@@ -1123,8 +1297,8 @@ export const switchActiveAccountDatabase = async (userId: string): Promise<boole
         tier: 'Người Dùng Mới',
         avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=250',
         totalBalance: 0,
-        monthlyIncome: 20000000,
-        monthlyExpense: 10000000,
+        monthlyIncome: 0,
+        monthlyExpense: 0,
         status: 'ACTIVE',
         joinedDate: new Date().toLocaleDateString('vi-VN'),
         transactionsCount: 0,
@@ -1147,15 +1321,37 @@ export const switchActiveAccountDatabase = async (userId: string): Promise<boole
       transactions: [],
       budgets: [],
       jars: initialJars.map((j) => ({ ...j, allocatedAmount: 0, spentAmount: 0 })),
+      recurring: [],
+      debts: [],
+      scenarios: [],
+      challenges: [],
     };
   }
 
   const store = accountStores[userId];
+  const persistedWeb = loadWebStore(userId);
 
-  memoryTransactions = store.transactions.map((t) => ({ ...t }));
-  memoryWallets = store.wallets.map((w) => ({ ...w }));
-  memoryBudgets = store.budgets.map((b) => ({ ...b }));
-  memoryJars = store.jars.map((j) => ({ ...j }));
+  if (persistedWeb) {
+    applyWebStoreToMemory(persistedWeb);
+    store.transactions = [...memoryTransactions];
+    store.wallets = [...memoryWallets];
+    store.budgets = [...memoryBudgets];
+    store.jars = [...memoryJars];
+    store.recurring = [...memoryRecurring];
+    store.debts = [...memoryDebts];
+    store.scenarios = [...memoryScenarios];
+    store.challenges = [...memoryChallenges];
+  } else {
+    memoryTransactions = store.transactions.map((t) => ({ ...t }));
+    memoryWallets = store.wallets.map((w) => ({ ...w }));
+    memoryBudgets = store.budgets.map((b) => ({ ...b }));
+    memoryJars = store.jars.map((j) => ({ ...j }));
+    memoryRecurring = (store.recurring || []).map((r) => ({ ...r }));
+    memoryDebts = (store.debts || []).map((d) => ({ ...d }));
+    memoryScenarios = (store.scenarios || []).map((s) => ({ ...s }));
+    memoryChallenges = (store.challenges || []).map((c) => ({ ...c }));
+    saveWebStore(userId);
+  }
 
   if (!db || Platform.OS === 'web') return true;
 
@@ -1165,6 +1361,10 @@ export const switchActiveAccountDatabase = async (userId: string): Promise<boole
       DELETE FROM budgets;
       DELETE FROM wallets;
       DELETE FROM jars;
+      DELETE FROM recurring_transactions;
+      DELETE FROM debts_loans;
+      DELETE FROM whatif_scenarios;
+      DELETE FROM challenges;
     `);
 
     // Insert user's isolated transactions
@@ -1216,6 +1416,38 @@ export const switchActiveAccountDatabase = async (userId: string): Promise<boole
         `INSERT INTO jars (id, code, name, vietnameseName, percentage, allocatedAmount, spentAmount, color, icon, description)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [j.id, j.code, j.name, j.vietnameseName, j.percentage, j.allocatedAmount, j.spentAmount, j.color, j.icon, j.description]
+      );
+    }
+
+    for (const r of memoryRecurring) {
+      await db.runAsync(
+        `INSERT INTO recurring_transactions (id, title, amount, type, categoryId, walletId, frequency, dayOfMonth, status, nextDueDate, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [r.id, r.title, r.amount, r.type, r.categoryId, r.walletId, r.frequency, r.dayOfMonth, r.status, r.nextDueDate, r.note || null]
+      );
+    }
+
+    for (const d of memoryDebts) {
+      await db.runAsync(
+        `INSERT INTO debts_loans (id, personName, amount, type, dueDate, status, note, createdAt, phoneNumber)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [d.id, d.personName, d.amount, d.type, d.dueDate, d.status, d.note || null, d.createdAt, d.phoneNumber || null]
+      );
+    }
+
+    for (const s of memoryScenarios) {
+      await db.runAsync(
+        `INSERT INTO whatif_scenarios (id, title, targetAmount, monthlyPayment, durationMonths, category, impactAssessment, recommendation, feasibilityScore, safeToBuy)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [s.id, s.title, s.targetAmount, s.monthlyPayment || null, s.durationMonths || null, s.category, s.impactAssessment, s.recommendation, s.feasibilityScore, s.safeToBuy ? 1 : 0]
+      );
+    }
+
+    for (const c of memoryChallenges) {
+      await db.runAsync(
+        `INSERT INTO challenges (id, title, description, targetDays, currentDays, potentialSavings, icon, status, badgeName)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [c.id, c.title, c.description, c.targetDays, c.currentDays, c.potentialSavings, c.icon, c.status, c.badgeName]
       );
     }
 

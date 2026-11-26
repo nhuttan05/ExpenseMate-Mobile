@@ -52,7 +52,9 @@ export const addTransactionAsync = createAsyncThunk(
 
 export const updateTransactionAsync = createAsyncThunk(
   'expense/updateTransaction',
-  async (transaction: Transaction) => {
+  async (transaction: Transaction, { getState }) => {
+    const state = getState() as { expense?: { transactions?: Transaction[] } };
+    const previous = state.expense?.transactions?.find((item) => item.id === transaction.id);
     await updateTransaction(transaction);
     if (getApiAccessToken()) {
       try {
@@ -61,7 +63,7 @@ export const updateTransactionAsync = createAsyncThunk(
         console.warn('[Expense] Local update saved, cloud sync pending:', error);
       }
     }
-    return transaction;
+    return { transaction, previous };
   }
 );
 
@@ -110,16 +112,17 @@ export const expenseSlice = createSlice({
         }
       })
       .addCase(updateTransactionAsync.fulfilled, (state, action) => {
-        const index = state.transactions.findIndex((item) => item.id === action.payload.id);
+        const nextTx = action.payload.transaction;
+        const index = state.transactions.findIndex((item) => item.id === nextTx.id);
         if (index === -1) return;
 
-        const previous = state.transactions[index];
-        state.transactions[index] = action.payload;
+        const previous = action.payload.previous ?? state.transactions[index];
+        state.transactions[index] = nextTx;
 
         const previousIncome = previous.type === 'INCOME' ? previous.amount : 0;
         const previousExpense = previous.type === 'EXPENSE' ? previous.amount : 0;
-        const nextIncome = action.payload.type === 'INCOME' ? action.payload.amount : 0;
-        const nextExpense = action.payload.type === 'EXPENSE' ? action.payload.amount : 0;
+        const nextIncome = nextTx.type === 'INCOME' ? nextTx.amount : 0;
+        const nextExpense = nextTx.type === 'EXPENSE' ? nextTx.amount : 0;
         state.monthlyIncome += nextIncome - previousIncome;
         state.monthlyExpense += nextExpense - previousExpense;
       });

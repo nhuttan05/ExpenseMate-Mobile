@@ -19,7 +19,7 @@ import { loadBudgets } from '../redux/slices/budgetSlice';
 import { loadWalletsAndJars, updateAllJarsAsync } from '../redux/slices/walletSlice';
 import { updateCurrentUserProfile } from '../redux/slices/authSlice';
 import { loadRecurringAndDebts } from '../redux/slices/recurringSlice';
-import { loadSimulationData } from '../redux/slices/simulationSlice';
+import { loadSimulationData, recalculateHealth } from '../redux/slices/simulationSlice';
 import { useResponsive } from '../hooks/useResponsive';
 import { ScreenContainer } from '../components/layout/ScreenContainer';
 import { AnimatedCard } from '../components/ui/AnimatedCard';
@@ -59,18 +59,54 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
     return sum + w.balance;
   }, 0);
 
-  // Tính toán thu nhập và chi tiêu realtime từ transactions
-  const totalIncomeFromTx = transactions
-    .filter((t) => t.type === 'INCOME')
-    .reduce((sum, t) => sum + t.amount, 0);
+  // Tính toán thu nhập và chi tiêu realtime từ transactions của tháng hiện tại
+  const currentMonthPrefix = useMemo(() => {
+    const now = new Date();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${now.getFullYear()}-${m}`;
+  }, []);
 
-  const totalExpenseFromTx = transactions
-    .filter((t) => t.type === 'EXPENSE')
-    .reduce((sum, t) => sum + t.amount, 0);
+  const monthlyIncome = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.type === 'INCOME' && t.date?.startsWith(currentMonthPrefix))
+        .reduce((sum, t) => sum + t.amount, 0),
+    [transactions, currentMonthPrefix]
+  );
 
-  const monthlyIncome = totalIncomeFromTx > 0 ? totalIncomeFromTx : (user.monthlyIncome || 35000000);
-  const monthlyExpense = totalExpenseFromTx > 0 ? totalExpenseFromTx : (user.monthlyExpense || 18200000);
-  const savingsRate = Math.max(0, Math.round(((monthlyIncome - monthlyExpense) / monthlyIncome) * 100));
+  const monthlyExpense = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.type === 'EXPENSE' && t.date?.startsWith(currentMonthPrefix))
+        .reduce((sum, t) => sum + t.amount, 0),
+    [transactions, currentMonthPrefix]
+  );
+
+  const savingsRate =
+    monthlyIncome > 0
+      ? Math.max(0, Math.round(((monthlyIncome - monthlyExpense) / monthlyIncome) * 100))
+      : 0;
+
+  const formatCompactPill = (amount: number) => {
+    if (amount >= 1000000) return `${(amount / 1000000).toFixed(1)} tr`;
+    if (amount >= 1000) return `${Math.round(amount / 1000)}k`;
+    return `${amount.toLocaleString('vi-VN')} đ`;
+  };
+
+  useEffect(() => {
+    dispatch(recalculateHealth({ wallets, income: monthlyIncome, expense: monthlyExpense }));
+  }, [dispatch, wallets, monthlyIncome, monthlyExpense]);
+
+  // Phân trang giao dịch gần đây (tối đa 5 giao dịch / trang)
+  const RECENT_PAGE_SIZE = 5;
+  const [recentPage, setRecentPage] = useState(1);
+  const totalRecentPages = Math.max(1, Math.ceil(transactions.length / RECENT_PAGE_SIZE));
+  const safeRecentPage = Math.min(recentPage, totalRecentPages);
+
+  const paginatedRecentTransactions = useMemo(() => {
+    const start = (safeRecentPage - 1) * RECENT_PAGE_SIZE;
+    return transactions.slice(start, start + RECENT_PAGE_SIZE);
+  }, [transactions, safeRecentPage]);
 
   // TÍNH TOÁN REALTIME CHO 6 HŨ TÀI CHÍNH (Đồng bộ trực tiếp theo các giao dịch thực tế)
   const realtimeJars = useMemo(() => {
@@ -320,7 +356,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             activeOpacity={0.8}
           >
             <MaterialIcons name="event-repeat" size={18} color={Colors.textWhite} />
-            <Text style={styles.heroActionText}>Định kỳ & Nợ</Text>
+            <Text style={styles.heroActionText}>
+              Định kỳ & Nợ{activeRecurringCount + pendingDebtsCount > 0 ? ` (${activeRecurringCount + pendingDebtsCount})` : ''}
+            </Text>
           </TouchableOpacity>
         </View>
       </AnimatedCard>
@@ -484,21 +522,159 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             </View>
             <View style={styles.incomeExpenseBars}>
               <View style={styles.incomePill}>
-                <Text style={styles.incomePillText}>Thu: 35.0 tr</Text>
+                <Text style={styles.incomePillText}>Thu: {formatCompactPill(monthlyIncome)}</Text>
               </View>
               <View style={styles.expensePill}>
-                <Text style={styles.expensePillText}>Chi: 18.2 tr</Text>
+                <Text style={styles.expensePillText}>Chi: {formatCompactPill(monthlyExpense)}</Text>
               </View>
             </View>
             <Text style={styles.healthTipText} numberOfLines={2}>
-              Thặng dư dòng tiền: +{(monthlyIncome - monthlyExpense).toLocaleString('vi-VN')} đ
+              Thặng dư dòng tiền: {monthlyIncome - monthlyExpense >= 0 ? '+' : ''}
+              {(monthlyIncome - monthlyExpense).toLocaleString('vi-VN')} đ
             </Text>
           </TouchableOpacity>
         </AnimatedCard>
       </View>
 
-      {/* 5. INTERACTIVE CASHFLOW TREND VISUALIZER (Bento Dynamic Bar Chart) */}
-      <AnimatedCard delay={180}>
+      {/* 5. GIAO DỊCH GẦN ĐÂY (Đặt giữa Sức khỏe tài chính và Xu hướng dòng tiền, phân trang tối đa 5 giao dịch) */}
+      <View style={styles.sectionHeaderRow}>
+        <View style={styles.sectionTitleWithIcon}>
+          <MaterialIcons name="receipt-long" size={20} color={Colors.primary} />
+          <Text style={[styles.sectionTitle, { color: theme.textPrimary }]}>Giao Dịch Gần Đây</Text>
+        </View>
+        <TouchableOpacity
+          onPress={() => navigation.navigate('Transactions')}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.sectionSeeAll}>Tất cả ({transactions.length})</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={[styles.transactionsContainer, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        {paginatedRecentTransactions.length === 0 ? (
+          <View style={styles.emptyRecentBox}>
+            <MaterialIcons name="receipt-long" size={32} color={theme.textMuted} />
+            <Text style={[styles.emptyRecentText, { color: theme.textMuted }]}>
+              Chưa có giao dịch nào. Nhấn nút + để ghi nhận giao dịch đầu tiên.
+            </Text>
+          </View>
+        ) : (
+          <>
+            {paginatedRecentTransactions.map((tx, idx) => {
+              const isIncome = tx.type === 'INCOME';
+              const isTransfer = tx.type === 'TRANSFER';
+              const isLast = idx === paginatedRecentTransactions.length - 1;
+
+              return (
+                <TouchableOpacity
+                  key={tx.id}
+                  style={[styles.txRow, isLast && { borderBottomWidth: 0 }]}
+                  onPress={() => navigation.navigate('TransactionDetail', { transaction: tx })}
+                  activeOpacity={0.75}
+                >
+                  <View
+                    style={[
+                      styles.txIconBox,
+                      { backgroundColor: tx.category?.backgroundColor || Colors.surfaceSubtle },
+                    ]}
+                  >
+                    <MaterialIcons
+                      name={(tx.category?.icon as any) || 'receipt'}
+                      size={22}
+                      color={tx.category?.color || Colors.primary}
+                    />
+                  </View>
+
+                  <View style={styles.txInfo}>
+                    <Text style={[styles.txTitle, { color: theme.textPrimary }]} numberOfLines={1}>
+                      {tx.title}
+                    </Text>
+                    <View style={styles.txMetaRow}>
+                      <Text style={styles.txTime}>{tx.formattedTime || tx.date}</Text>
+                      {tx.paymentMethod ? (
+                        <Text style={styles.txWalletTag}>• {tx.paymentMethod}</Text>
+                      ) : null}
+                      {tx.jarCode ? (
+                        <Text style={styles.txJarTag}>• Hũ {getJarShortName(tx.jarCode)}</Text>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <Text
+                    style={[
+                      styles.txAmount,
+                      isIncome
+                        ? { color: Colors.income }
+                        : isTransfer
+                        ? { color: Colors.info }
+                        : { color: theme.textPrimary },
+                    ]}
+                  >
+                    {isIncome ? '+' : isTransfer ? '' : '-'}
+                    {formatCurrency(tx.amount)}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+
+            {transactions.length > RECENT_PAGE_SIZE && (
+              <View style={[styles.paginationRow, { borderTopColor: theme.border }]}>
+                <TouchableOpacity
+                  style={[styles.paginationBtn, safeRecentPage <= 1 && styles.paginationBtnDisabled]}
+                  onPress={() => setRecentPage(Math.max(1, safeRecentPage - 1))}
+                  disabled={safeRecentPage <= 1}
+                  activeOpacity={0.7}
+                >
+                  <MaterialIcons
+                    name="chevron-left"
+                    size={18}
+                    color={safeRecentPage <= 1 ? theme.textMuted : Colors.primary}
+                  />
+                  <Text
+                    style={[
+                      styles.paginationBtnText,
+                      safeRecentPage <= 1 && { color: theme.textMuted },
+                    ]}
+                  >
+                    Trước
+                  </Text>
+                </TouchableOpacity>
+
+                <Text style={[styles.paginationInfo, { color: theme.textSecondary }]}>
+                  Trang {safeRecentPage}/{totalRecentPages}
+                </Text>
+
+                <TouchableOpacity
+                  style={[
+                    styles.paginationBtn,
+                    safeRecentPage >= totalRecentPages && styles.paginationBtnDisabled,
+                  ]}
+                  onPress={() => setRecentPage(Math.min(totalRecentPages, safeRecentPage + 1))}
+                  disabled={safeRecentPage >= totalRecentPages}
+                  activeOpacity={0.7}
+                >
+                  <Text
+                    style={[
+                      styles.paginationBtnText,
+                      safeRecentPage >= totalRecentPages && { color: theme.textMuted },
+                    ]}
+                  >
+                    Sau
+                  </Text>
+                  <MaterialIcons
+                    name="chevron-right"
+                    size={18}
+                    color={safeRecentPage >= totalRecentPages ? theme.textMuted : Colors.primary}
+                  />
+                </TouchableOpacity>
+              </View>
+            )}
+          </>
+        )}
+      </View>
+
+      {/* 6. INTERACTIVE CASHFLOW TREND VISUALIZER (Bento Dynamic Bar Chart) */}
+      <AnimatedCard delay={180} style={{ marginTop: Spacing.lg }}>
         <CashflowTrendChart
           transactions={transactions}
           onNavigateDetail={() => navigation.navigate('Statistics')}
@@ -622,78 +798,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
           })}
         </View>
       </AnimatedCard>
-
-      {/* 6. GIAO DỊCH GẦN ĐÂY */}
-      <View style={styles.sectionHeaderRow}>
-        <View style={styles.sectionTitleWithIcon}>
-          <MaterialIcons name="receipt-long" size={20} color={Colors.primary} />
-          <Text style={styles.sectionTitle}>Giao Dịch Gần Đây</Text>
-        </View>
-        <TouchableOpacity
-          onPress={() => navigation.navigate('Transactions')}
-          activeOpacity={0.7}
-        >
-          <Text style={styles.sectionSeeAll}>Tất cả ({transactions.length})</Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={styles.transactionsContainer}>
-        {transactions.slice(0, 5).map((tx) => {
-          const isIncome = tx.type === 'INCOME';
-          const isTransfer = tx.type === 'TRANSFER';
-
-          return (
-            <TouchableOpacity
-              key={tx.id}
-              style={styles.txRow}
-              onPress={() => navigation.navigate('TransactionDetail', { transactionId: tx.id })}
-              activeOpacity={0.75}
-            >
-              <View
-                style={[
-                  styles.txIconBox,
-                  { backgroundColor: tx.category?.backgroundColor || Colors.surfaceSubtle },
-                ]}
-              >
-                <MaterialIcons
-                  name={(tx.category?.icon as any) || 'receipt'}
-                  size={22}
-                  color={tx.category?.color || Colors.primary}
-                />
-              </View>
-
-              <View style={styles.txInfo}>
-                <Text style={styles.txTitle} numberOfLines={1}>
-                  {tx.title}
-                </Text>
-                <View style={styles.txMetaRow}>
-                  <Text style={styles.txTime}>{tx.formattedTime || tx.date}</Text>
-                  {tx.paymentMethod ? (
-                    <Text style={styles.txWalletTag}>• {tx.paymentMethod}</Text>
-                  ) : null}
-                  {tx.jarCode ? (
-                    <Text style={styles.txJarTag}>• Hũ {getJarShortName(tx.jarCode)}</Text>
-                  ) : null}
-                </View>
-              </View>
-
-              <Text
-                style={[
-                  styles.txAmount,
-                  isIncome
-                    ? { color: Colors.income }
-                    : isTransfer
-                    ? { color: Colors.info }
-                    : { color: Colors.textPrimary },
-                ]}
-              >
-                {isIncome ? '+' : isTransfer ? '' : '-'}
-                {formatCurrency(tx.amount)}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
 
       {/* Spacing for bottom tab bar */}
       <View style={{ height: 100 }} />
@@ -1796,6 +1900,47 @@ const styles = StyleSheet.create({
   txAmount: {
     fontSize: 15,
     fontWeight: '800',
+  },
+  emptyRecentBox: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: Spacing.xl,
+    paddingHorizontal: Spacing.md,
+    gap: Spacing.xs,
+  },
+  emptyRecentText: {
+    fontSize: 13,
+    textAlign: 'center',
+    lineHeight: 18,
+  },
+  paginationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: Spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: Colors.borderSubtle,
+  },
+  paginationBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.md,
+  },
+  paginationBtnDisabled: {
+    opacity: 0.45,
+  },
+  paginationBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: Colors.primary,
+  },
+  paginationInfo: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: Colors.textSecondary,
   },
   aiInsightCard: {
     backgroundColor: '#F0FDF4',

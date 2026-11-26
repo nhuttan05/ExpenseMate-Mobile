@@ -249,8 +249,8 @@ export const AIService = {
    */
   evaluateFinancialHealth: (
     wallets: Wallet[] = initialWallets,
-    monthlyIncome: number = 35000000,
-    monthlyExpense: number = 18200000
+    monthlyIncome: number = 0,
+    monthlyExpense: number = 0
   ): FinancialHealth => {
     const totalLiquidAssets = wallets
       .filter((w) => w.type !== 'CREDIT' && !w.isExcludedFromTotal)
@@ -260,9 +260,27 @@ export const AIService = {
       .filter((w) => w.type === 'CREDIT')
       .reduce((sum, w) => sum + Math.abs(w.balance), 0);
 
-    const savingsRate = Math.max(0, ((monthlyIncome - monthlyExpense) / monthlyIncome) * 100);
-    const debtRatio = (creditDebt / monthlyIncome) * 100;
-    const emergencyMonths = monthlyExpense > 0 ? totalLiquidAssets / monthlyExpense : 6;
+    if (monthlyIncome <= 0 && monthlyExpense <= 0 && totalLiquidAssets <= 0 && creditDebt <= 0) {
+      return {
+        score: 0,
+        tier: 'Khởi đầu',
+        savingsRate: 0,
+        debtToIncomeRatio: 0,
+        emergencyFundMonths: 0,
+        budgetAdherence: 0,
+        actionableTips: [
+          'Hãy thêm ví tiền và ghi nhận các giao dịch đầu tiên để hệ thống đánh giá sức khỏe tài chính của bạn.',
+        ],
+      };
+    }
+
+    const savingsRate = monthlyIncome > 0
+      ? Math.max(0, ((monthlyIncome - monthlyExpense) / monthlyIncome) * 100)
+      : 0;
+    const debtRatio = monthlyIncome > 0 ? (creditDebt / monthlyIncome) * 100 : (creditDebt > 0 ? 100 : 0);
+    const emergencyMonths = monthlyExpense > 0
+      ? Math.max(0, totalLiquidAssets / monthlyExpense)
+      : (totalLiquidAssets > 0 ? 6 : 0);
     const budgetAdherence = 85.0;
 
     let score = 400; // base score

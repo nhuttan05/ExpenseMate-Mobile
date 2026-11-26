@@ -12,6 +12,7 @@ import {
 import { initialWallets, initialJars } from '../../data/mockData';
 import { FinanceApi } from '../../api/financeApi';
 import { getApiAccessToken } from '../../api/client';
+import { addTransactionAsync, updateTransactionAsync } from './expenseSlice';
 
 interface WalletState {
   wallets: Wallet[];
@@ -40,9 +41,21 @@ export const loadWalletsAndJars = createAsyncThunk('wallet/loadWalletsAndJars', 
         try { await FinanceApi.createWallet(wallet); } catch { /* Keep local data when the item already exists. */ }
       }));
     }
+    const localWalletIds = new Set(localWallets.map((w) => w.id));
+    const mergedWallets =
+      localWallets.length > 0
+        ? [...localWallets, ...remoteWallets.filter((rw) => !localWalletIds.has(rw.id))]
+        : remoteWallets;
+
+    const localJarCodes = new Set(localJars.map((j) => j.code));
+    const mergedJars =
+      localJars.length > 0
+        ? [...localJars, ...remoteJars.filter((rj) => !localJarCodes.has(rj.code))]
+        : remoteJars;
+
     return {
-      wallets: remoteWallets.length > 0 ? remoteWallets : localWallets,
-      jars: remoteJars.length > 0 ? remoteJars : localJars,
+      wallets: mergedWallets,
+      jars: mergedJars,
     };
   } catch {
     return { wallets: localWallets, jars: localJars };
@@ -191,6 +204,40 @@ export const walletSlice = createSlice({
         const wallet = state.wallets.find((w) => w.id === action.payload.walletId);
         if (wallet) {
           wallet.balance = action.payload.newBalance;
+        }
+      })
+      .addCase(addTransactionAsync.fulfilled, (state, action) => {
+        const tx = action.payload;
+        if (tx.walletId) {
+          const wallet = state.wallets.find((w) => w.id === tx.walletId);
+          if (wallet) {
+            wallet.balance += tx.type === 'INCOME' ? tx.amount : -tx.amount;
+          }
+        }
+        if (tx.type === 'TRANSFER' && tx.targetWalletId) {
+          const targetWallet = state.wallets.find((w) => w.id === tx.targetWalletId);
+          if (targetWallet) {
+            targetWallet.balance += tx.amount;
+          }
+        }
+      })
+      .addCase(updateTransactionAsync.fulfilled, (state, action) => {
+        const { transaction: nextTx, previous } = action.payload;
+        if (!previous) return;
+
+        if (previous.walletId) {
+          const prevWallet = state.wallets.find((w) => w.id === previous.walletId);
+          if (prevWallet) {
+            const prevDelta = previous.type === 'INCOME' ? previous.amount : -previous.amount;
+            prevWallet.balance -= prevDelta;
+          }
+        }
+        if (nextTx.walletId) {
+          const nextWallet = state.wallets.find((w) => w.id === nextTx.walletId);
+          if (nextWallet) {
+            const nextDelta = nextTx.type === 'INCOME' ? nextTx.amount : -nextTx.amount;
+            nextWallet.balance += nextDelta;
+          }
         }
       });
   },

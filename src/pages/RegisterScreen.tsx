@@ -93,8 +93,8 @@ export const RegisterScreen: React.FC<RegisterScreenProps> = ({ navigation }) =>
         avatarUrl:
           'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=250',
         totalBalance: 0,
-        monthlyIncome: 20000000,
-        monthlyExpense: 10000000,
+        monthlyIncome: 0,
+        monthlyExpense: 0,
         status: 'ACTIVE',
         joinedDate: new Date().toLocaleDateString('vi-VN'),
         transactionsCount: 0,

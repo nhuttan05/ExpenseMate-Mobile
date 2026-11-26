@@ -37,21 +37,63 @@ export const CashflowTrendChart: React.FC<CashflowTrendChartProps> = ({
     setSelectedIdx(null);
   };
 
-  // Tính toán dữ liệu theo khoảng thời gian được chọn
+  // Tính toán dữ liệu trực tiếp từ transactions theo khoảng thời gian được chọn
   const chartData: ChartPoint[] = useMemo(() => {
-    if (period === '7D') {
-      const days = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
-      const subLabels = ['03/11', '04/11', '05/11', '06/11', '07/11', '08/11', '09/11'];
-      // Mock seed distributions based on real transactions
-      const incomeMap = [0, 5000000, 0, 0, 15000000, 0, 2000000];
-      const expenseMap = [450000, 1250000, 320000, 890000, 2100000, 1400000, 680000];
+    const now = new Date();
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const toDateKey = (d: Date) =>
+      `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 
-      return days.map((d, i) => {
-        const inc = incomeMap[i];
-        const exp = expenseMap[i];
+    if (period === '7D') {
+      const vnDays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+      const points: ChartPoint[] = [];
+
+      for (let offset = 6; offset >= 0; offset--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offset);
+        const key = toDateKey(d);
+        let inc = 0;
+        let exp = 0;
+        for (const tx of transactions) {
+          if (tx.date?.slice(0, 10) !== key) continue;
+          if (tx.type === 'INCOME') inc += tx.amount;
+          else if (tx.type === 'EXPENSE') exp += tx.amount;
+        }
+        points.push({
+          label: vnDays[d.getDay()],
+          subLabel: `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`,
+          income: inc,
+          expense: exp,
+          net: inc - exp,
+        });
+      }
+      return points;
+    }
+
+    if (period === '30D') {
+      const year = now.getFullYear();
+      const month = now.getMonth() + 1;
+      const monthPrefix = `${year}-${pad2(month)}`;
+      const lastDay = new Date(year, month, 0).getDate();
+      const ranges = [
+        { label: 'Tuần 1', subLabel: '01-07', start: 1, end: 7 },
+        { label: 'Tuần 2', subLabel: '08-14', start: 8, end: 14 },
+        { label: 'Tuần 3', subLabel: '15-21', start: 15, end: 21 },
+        { label: 'Tuần 4', subLabel: `22-${pad2(lastDay)}`, start: 22, end: lastDay },
+      ];
+
+      return ranges.map((r) => {
+        let inc = 0;
+        let exp = 0;
+        for (const tx of transactions) {
+          if (!tx.date?.startsWith(monthPrefix)) continue;
+          const day = parseInt(tx.date.slice(8, 10), 10);
+          if (Number.isNaN(day) || day < r.start || day > r.end) continue;
+          if (tx.type === 'INCOME') inc += tx.amount;
+          else if (tx.type === 'EXPENSE') exp += tx.amount;
+        }
         return {
-          label: d,
-          subLabel: subLabels[i],
+          label: r.label,
+          subLabel: r.subLabel,
           income: inc,
           expense: exp,
           net: inc - exp,
@@ -59,35 +101,30 @@ export const CashflowTrendChart: React.FC<CashflowTrendChartProps> = ({
       });
     }
 
-    if (period === '30D') {
-      const weeks = ['Tuần 1', 'Tuần 2', 'Tuần 3', 'Tuần 4'];
-      const subLabels = ['01-07', '08-14', '15-21', '22-28'];
-      const incomeMap = [10000000, 5000000, 15000000, 5000000];
-      const expenseMap = [4200000, 3800000, 5900000, 4300000];
-
-      return weeks.map((w, i) => ({
-        label: w,
-        subLabel: subLabels[i],
-        income: incomeMap[i],
-        expense: expenseMap[i],
-        net: incomeMap[i] - expenseMap[i],
-      }));
-    }
-
     // 6M
-    const months = ['T6', 'T7', 'T8', 'T9', 'T10', 'T11'];
-    const subLabels = ['2026', '2026', '2026', '2026', '2026', '2026'];
-    const incomeMap = [32000000, 35000000, 35000000, 38000000, 35000000, 35000000];
-    const expenseMap = [19500000, 18000000, 22100000, 17500000, 18200000, 14200000];
-
-    return months.map((m, i) => ({
-      label: m,
-      subLabel: subLabels[i],
-      income: incomeMap[i],
-      expense: expenseMap[i],
-      net: incomeMap[i] - expenseMap[i],
-    }));
-  }, [period]);
+    const points: ChartPoint[] = [];
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
+      const y = d.getFullYear();
+      const m = d.getMonth() + 1;
+      const monthPrefix = `${y}-${pad2(m)}`;
+      let inc = 0;
+      let exp = 0;
+      for (const tx of transactions) {
+        if (!tx.date?.startsWith(monthPrefix)) continue;
+        if (tx.type === 'INCOME') inc += tx.amount;
+        else if (tx.type === 'EXPENSE') exp += tx.amount;
+      }
+      points.push({
+        label: `T${m}`,
+        subLabel: String(y),
+        income: inc,
+        expense: exp,
+        net: inc - exp,
+      });
+    }
+    return points;
+  }, [period, transactions]);
 
   // Tìm giá trị max để scale chiều cao cột
   const maxVal = useMemo(() => {
