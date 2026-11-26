@@ -35,16 +35,29 @@ const ttlToMilliseconds = (ttl: string): number => {
 };
 
 export const createTokens = async (user: PublicUser) => {
-  const accessToken = signToken({ sub: user.id, type: 'access' }, config.JWT_ACCESS_SECRET, config.ACCESS_TOKEN_TTL);
+  const sessionId = crypto.randomUUID();
+  const accessToken = signToken(
+    { sub: user.id, type: 'access', sid: sessionId },
+    config.JWT_ACCESS_SECRET,
+    config.ACCESS_TOKEN_TTL
+  );
   const refreshToken = signToken(
-    { sub: user.id, type: 'refresh', jti: crypto.randomUUID() },
+    { sub: user.id, type: 'refresh', jti: crypto.randomUUID(), sid: sessionId },
     config.JWT_REFRESH_SECRET,
     config.REFRESH_TOKEN_TTL
   );
   const expiresAt = new Date(Date.now() + ttlToMilliseconds(config.REFRESH_TOKEN_TTL));
 
-  await query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [user.id, hashToken(refreshToken), expiresAt]);
-  return { accessToken, refreshToken };
+  // Enforce single active device session per account:
+  // revoke previous refresh tokens and bind the user to the new sessionId.
+  await query('UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL', [user.id]);
+  await query('UPDATE users SET active_session_id = $1, updated_at = NOW() WHERE id = $2', [sessionId, user.id]);
+  await query('INSERT INTO refresh_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, $3)', [
+    user.id,
+    hashToken(refreshToken),
+    expiresAt,
+  ]);
+  return { accessToken, refreshToken, sessionId };
 };
 
 export const revokeRefreshToken = async (token: string): Promise<void> => {
@@ -52,9 +65,9 @@ export const revokeRefreshToken = async (token: string): Promise<void> => {
 };
 
 export const verifyRefreshToken = async (token: string): Promise<PublicUser> => {
-  let decoded: JwtPayload & { sub?: string; type?: string };
+  let decoded: JwtPayload & { sub?: string; type?: string; sid?: string };
   try {
-    decoded = jwt.verify(token, config.JWT_REFRESH_SECRET) as JwtPayload & { sub?: string; type?: string };
+    decoded = jwt.verify(token, config.JWT_REFRESH_SECRET) as JwtPayload & { sub?: string; type?: string; sid?: string };
   } catch {
     throw new ApiError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token không hợp lệ hoặc đã hết hạn.');
   }
@@ -63,12 +76,18 @@ export const verifyRefreshToken = async (token: string): Promise<PublicUser> => 
   const tokenResult = await query<RefreshTokenRow>('SELECT user_id, expires_at, revoked_at FROM refresh_tokens WHERE token_hash = $1', [hashToken(token)]);
   const storedToken = tokenResult.rows[0];
   if (!storedToken || storedToken.revoked_at || new Date(storedToken.expires_at) <= new Date()) {
-    throw new ApiError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token không hợp lệ hoặc đã bị thu hồi.');
+    throw new ApiError(401, 'SESSION_REPLACED', 'Tài khoản đã đăng nhập trên thiết bị khác hoặc phiên đã kết thúc.');
   }
 
-  const userResult = await query<PublicUser>('SELECT id, name, email FROM users WHERE id = $1', [decoded.sub]);
+  const userResult = await query<PublicUser & { active_session_id?: string | null }>(
+    'SELECT id, name, email, active_session_id FROM users WHERE id = $1',
+    [decoded.sub]
+  );
   const user = userResult.rows[0];
   if (!user) throw new ApiError(401, 'USER_NOT_FOUND', 'Tài khoản không còn tồn tại.');
+  if (decoded.sid && user.active_session_id && decoded.sid !== user.active_session_id) {
+    throw new ApiError(401, 'SESSION_REPLACED', 'Tài khoản của bạn đã đăng nhập trên thiết bị khác.');
+  }
   return publicUser(user);
 };
 

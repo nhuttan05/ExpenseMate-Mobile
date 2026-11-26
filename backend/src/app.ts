@@ -17,6 +17,8 @@ import walletsRouter from './routes/wallets.routes';
 import recurringRouter from './routes/recurring.routes';
 import planningRouter from './routes/planning.routes';
 import aiRouter from './routes/ai.routes';
+import { bumpUserSyncVersion, createUserNotification, getUserSyncVersion } from './sync';
+import { pool } from './db';
 
 export const app = express();
 
@@ -31,6 +33,63 @@ app.get('/health', async (_req, res, next) => {
     await query('SELECT 1');
     res.json({ data: { status: 'ok', database: 'up' } });
   } catch (error) { next(error); }
+});
+
+app.use('/api/v1', (req, res, next) => {
+  res.on('finish', () => {
+    const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+    const isAuthOrChat = req.path.startsWith('/auth') || req.path.startsWith('/ai/chat');
+    if (isMutating && !isAuthOrChat && res.statusCode < 400 && req.user?.id) {
+      bumpUserSyncVersion(req.user.id).catch(() => {});
+    }
+  });
+  next();
+});
+
+app.get('/api/v1/sync/state', requireAuth, async (req, res, next) => {
+  try {
+    const syncVersion = await getUserSyncVersion(req.user!.id);
+    res.json({ data: { syncVersion, serverTime: new Date().toISOString() } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post('/api/v1/sync/reset', requireAuth, async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const userId = req.user!.id;
+    await client.query('BEGIN');
+    await client.query('DELETE FROM transactions WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM budgets WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM recurring_transactions WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM debts_loans WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM whatif_scenarios WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM notifications WHERE user_id = $1', [userId]);
+    await client.query('DELETE FROM wallets WHERE user_id = $1', [userId]);
+    await client.query(
+      `UPDATE jars SET allocated_amount = 0, spent_amount = 0, updated_at = NOW() WHERE user_id = $1`,
+      [userId]
+    );
+    await client.query(
+      `UPDATE challenges SET current_days = 0, status = 'NOT_STARTED', last_check_in_date = NULL, updated_at = NOW() WHERE user_id = $1`,
+      [userId]
+    );
+    await client.query('COMMIT');
+
+    await createUserNotification(userId, {
+      title: 'Đã đặt lại dữ liệu về 0 đ',
+      message: 'Toàn bộ giao dịch, ngân sách và số dư ví đã được đưa về trạng thái mặc định ban đầu.',
+      type: 'INFO',
+    });
+    const syncVersion = await bumpUserSyncVersion(userId);
+    res.json({ data: { reset: true, syncVersion } });
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(error);
+  } finally {
+    client.release();
+  }
 });
 
 app.use('/api/v1/auth', authRouter);

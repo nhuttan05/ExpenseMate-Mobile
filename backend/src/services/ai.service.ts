@@ -229,31 +229,121 @@ export const getMonthlyAiInsights = async (userId: string, requestedMonth?: stri
   };
 };
 
+const FINANCE_KEYWORDS = [
+  'ví', 'số dư', 'tiền', 'chi', 'thu', 'ngân sách', 'hũ', 'tiết kiệm', 'giao dịch',
+  'nợ', 'vay', 'định kỳ', 'hóa đơn', 'thẻ', 'tài khoản', 'phân tích', 'báo cáo',
+  'thử thách', 'kế hoạch', 'mô phỏng', 'what-if', 'expensemate', 'ăn uống', 'mua',
+  'lương', 'thưởng', 'chuyển khoản', 'đầu tư', 'tài chính', 'dư', 'còn bao nhiêu',
+  'hạn mức', 'mục tiêu', 'járs', 'jars', 'giúp', 'hướng dẫn', 'chào', 'hello', 'hi',
+];
+
+const isFinanceOrSystemTopic = (text: string): boolean => {
+  const lower = text.toLowerCase().trim();
+  if (!lower) return true;
+  return FINANCE_KEYWORDS.some((kw) => lower.includes(kw));
+};
+
 export const answerAiQuestion = async (userId: string, text: string) => {
   const parsedTransaction = await parseNaturalLanguageTransaction(userId, text);
   if (parsedTransaction) {
     return {
       intent: 'CREATE_TRANSACTION' as const,
-      reply: `Đã tạo khoản chi ${parsedTransaction.title} trị giá ${parsedTransaction.amount.toLocaleString('vi-VN')} đồng trong danh mục ${parsedTransaction.category.name}.`,
+      reply: `Đã tạo khoản chi ${parsedTransaction.title} trị giá ${parsedTransaction.amount.toLocaleString('vi-VN')} đồng trong danh mục ${parsedTransaction.category.name} (trừ vào ${parsedTransaction.walletName || 'ví mặc định'}).`,
       parsedTransaction,
-      suggestions: ['Phân tích chi tiêu tháng này', 'Làm sao để tiết kiệm 5 triệu?'],
+      suggestions: ['Số dư các ví hiện tại?', 'Phân tích chi tiêu tháng này'],
+    };
+  }
+
+  if (!isFinanceOrSystemTopic(text)) {
+    return {
+      intent: 'OUT_OF_SCOPE' as const,
+      reply:
+        'Xin lỗi, tôi là Trợ lý Tài chính ExpenseMate AI nên chỉ hỗ trợ các câu hỏi liên quan đến ví ảo, số dư nguồn tiền, giao dịch thu/chi, ngân sách 6 hũ và kế hoạch tài chính trong hệ thống.\n\nBạn có thể hỏi tôi:\n• "Số dư các ví hiện tại của tôi?"\n• "Phân tích chi tiêu tháng này"\n• "Hôm nay ăn trưa 50k trừ ví momo"',
+      suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
     };
   }
 
   const normalized = text.toLowerCase();
-  const insights = await getMonthlyAiInsights(userId);
+  const [insights, walletsResult, jarsResult] = await Promise.all([
+    getMonthlyAiInsights(userId),
+    query<{ id: string; name: string; type: string; balance: string; credit_limit: string | null; is_excluded_from_total: boolean }>(
+      'SELECT id, name, type, balance::text, credit_limit::text, is_excluded_from_total FROM wallets WHERE user_id=$1 AND deleted_at IS NULL ORDER BY balance DESC',
+      [userId]
+    ),
+    query<{ code: string; vietnamese_name: string; percentage: string; allocated_amount: string; spent_amount: string }>(
+      'SELECT code, vietnamese_name, percentage::text, allocated_amount::text, spent_amount::text FROM jars WHERE user_id=$1 ORDER BY percentage DESC',
+      [userId]
+    ),
+  ]);
+
+  const wallets = walletsResult.rows.map((w) => ({
+    ...w,
+    balance: Number(w.balance),
+    creditLimit: w.credit_limit ? Number(w.credit_limit) : null,
+  }));
+  const liquidTotal = wallets
+    .filter((w) => w.type !== 'CREDIT' && !w.is_excluded_from_total)
+    .reduce((sum, w) => sum + w.balance, 0);
+  const creditDebt = wallets
+    .filter((w) => w.type === 'CREDIT')
+    .reduce((sum, w) => sum + Math.abs(w.balance), 0);
+
+  if (
+    normalized.includes('ví') ||
+    normalized.includes('số dư') ||
+    normalized.includes('nguồn tiền') ||
+    normalized.includes('còn bao nhiêu') ||
+    normalized.includes('tài khoản') ||
+    normalized.includes('thẻ')
+  ) {
+    if (wallets.length === 0) {
+      return {
+        intent: 'WALLET_SUMMARY' as const,
+        reply: 'Hiện bạn chưa có ví nào được đồng bộ trên máy chủ. Hãy thêm ví mới trong mục "Ví ảo" để tôi theo dõi số dư giúp bạn.',
+        suggestions: ['Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
+      };
+    }
+
+    const walletLines = wallets
+      .map((w) => {
+        const prefix = w.type === 'CREDIT' ? '💳' : w.type === 'BANK' ? '🏦' : w.type === 'E_WALLET' ? '📱' : w.type === 'SAVINGS' ? '🐷' : '💵';
+        const limitText = w.creditLimit ? ` (Hạn mức: ${w.creditLimit.toLocaleString('vi-VN')} đ)` : '';
+        return `${prefix} ${w.name}: ${w.balance.toLocaleString('vi-VN')} đ${limitText}`;
+      })
+      .join('\n');
+
+    return {
+      intent: 'WALLET_SUMMARY' as const,
+      reply: `Tổng quan nguồn tiền khả dụng của bạn:\n• Tổng tiền khả dụng: ${liquidTotal.toLocaleString('vi-VN')} đ\n${creditDebt > 0 ? `• Dư nợ thẻ tín dụng: -${creditDebt.toLocaleString('vi-VN')} đ\n` : ''}\nChi tiết ${wallets.length} ví:\n${walletLines}`,
+      suggestions: ['Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
+    };
+  }
+
+  if (normalized.includes('hũ') || normalized.includes('jar')) {
+    const jarLines = jarsResult.rows.length
+      ? jarsResult.rows
+          .map((j) => `• ${j.vietnamese_name} (${j.percentage}%): Phân bổ ${Number(j.allocated_amount).toLocaleString('vi-VN')} đ • Đã dùng ${Number(j.spent_amount).toLocaleString('vi-VN')} đ`)
+          .join('\n')
+      : 'Chưa có dữ liệu phân bổ 6 hũ.';
+    return {
+      intent: 'JARS_SUMMARY' as const,
+      reply: `Tình hình 6 Hũ Tài Chính của bạn:\n${jarLines}`,
+      suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này'],
+    };
+  }
+
   if (normalized.includes('phân tích') || normalized.includes('chi tiêu') || normalized.includes('ngân sách') || normalized.includes('tiết kiệm')) {
     return {
       intent: 'FINANCIAL_INSIGHTS' as const,
-      reply: `Phân tích tháng ${insights.month}:\n• Tổng thu: ${insights.income.toLocaleString('vi-VN')} đồng\n• Tổng chi: ${insights.expense.toLocaleString('vi-VN')} đồng\n• Số dư: ${insights.balance.toLocaleString('vi-VN')} đồng\n• Tỷ lệ tiết kiệm: ${insights.savingsRate}%\n\nĐánh giá:\n${insights.insights.map((item) => `✓ ${item}`).join('\n')}\n\nGợi ý:\n${insights.recommendations.map((item) => `• ${item}`).join('\n')}`,
+      reply: `Phân tích tháng ${insights.month}:\n• Tiền khả dụng các ví: ${liquidTotal.toLocaleString('vi-VN')} đ\n• Tổng thu: ${insights.income.toLocaleString('vi-VN')} đ\n• Tổng chi: ${insights.expense.toLocaleString('vi-VN')} đ\n• Tỷ lệ tiết kiệm: ${insights.savingsRate}%\n\nĐánh giá:\n${insights.insights.map((item) => `✓ ${item}`).join('\n')}\n\nGợi ý:\n${insights.recommendations.map((item) => `• ${item}`).join('\n')}`,
       insights,
-      suggestions: ['Ghi thêm một giao dịch', 'Mô phỏng kế hoạch mua sắm'],
+      suggestions: ['Số dư các ví của tôi?', '6 hũ tài chính còn bao nhiêu?'],
     };
   }
 
   return {
     intent: 'GENERAL' as const,
-    reply: 'Tôi có thể phân tích chi tiêu tháng này, nhận diện câu nhập giao dịch hoặc gợi ý kế hoạch tiết kiệm. Ví dụ: “Hôm nay ăn trưa 50k trừ ví momo”.',
-    suggestions: ['Phân tích chi tiêu tháng này', 'Làm sao để tiết kiệm 5 triệu?'],
+    reply: `Tôi đang theo dõi ${wallets.length} nguồn tiền với tổng khả dụng ${liquidTotal.toLocaleString('vi-VN')} đ. Bạn có thể hỏi tôi về số dư từng ví, phân tích chi tiêu tháng, 6 hũ tài chính hoặc gõ nhanh giao dịch (VD: "Hôm nay ăn trưa 50k trừ ví momo").`,
+    suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
   };
 };

@@ -7,6 +7,7 @@ import {
   ScrollView,
   TextInput,
   Alert,
+  Modal,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Colors, Spacing, BorderRadius, Shadows } from '../constants/theme';
@@ -15,8 +16,10 @@ import { useAppDispatch, useAppSelector } from '../redux/store';
 import {
   loadSimulationData,
   createWhatIfScenarioAsync,
+  createChallengeAsync,
   checkInChallengeAsync,
 } from '../redux/slices/simulationSlice';
+import { pushActivityNotification } from '../redux/slices/notificationSlice';
 import { ScreenContainer } from '../components/layout/ScreenContainer';
 import { AnimatedCard } from '../components/ui/AnimatedCard';
 
@@ -36,6 +39,13 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
   const [targetAmount, setTargetAmount] = useState('');
   const [durationMonths, setDurationMonths] = useState(12);
   const [isSimulating, setIsSimulating] = useState(false);
+
+  // Custom Challenge Modal State
+  const [createChallengeModalVisible, setCreateChallengeModalVisible] = useState(false);
+  const [newChallengeTitle, setNewChallengeTitle] = useState('');
+  const [newChallengeDesc, setNewChallengeDesc] = useState('');
+  const [newChallengeDays, setNewChallengeDays] = useState('14');
+  const [newChallengeTargetSavings, setNewChallengeTargetSavings] = useState('1000000');
 
   useEffect(() => {
     dispatch(loadSimulationData());
@@ -73,9 +83,66 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
     }
   };
 
+  const handleCreateChallenge = async () => {
+    const cleanTitle = newChallengeTitle.trim();
+    const days = Math.max(1, parseInt(newChallengeDays.replace(/[^0-9]/g, ''), 10) || 0);
+    const targetAmt = Number(newChallengeTargetSavings.replace(/[^0-9]/g, '')) || 0;
+
+    if (!cleanTitle || days <= 0 || targetAmt <= 0) {
+      Alert.alert('Thiếu thông tin', 'Vui lòng nhập tên thử thách, số ngày mục tiêu (> 0) và số tiền mục tiêu đạt được (> 0).');
+      return;
+    }
+
+    await dispatch(
+      createChallengeAsync({
+        title: cleanTitle,
+        description: newChallengeDesc.trim() || `Mục tiêu tiết kiệm ${formatCurrency(targetAmt)} trong ${days} ngày`,
+        targetDays: days,
+        potentialSavings: targetAmt,
+      })
+    ).unwrap();
+
+    setCreateChallengeModalVisible(false);
+    setNewChallengeTitle('');
+    setNewChallengeDesc('');
+    Alert.alert(
+      '🎯 Đã tạo thử thách mới',
+      `"${cleanTitle}" (${days} ngày • Mục tiêu ${formatCurrency(targetAmt)}, mỗi ngày điểm danh tiết kiệm +${formatCurrency(Math.round(targetAmt / days))}).`
+    );
+  };
+
   const handleCheckIn = async (challengeId: string) => {
-    await dispatch(checkInChallengeAsync(challengeId));
-    Alert.alert('🎉 Điểm danh thành công', 'Bạn đã tích lũy thêm 1 ngày kỷ luật tài chính!');
+    const target = challenges.find((c) => c.id === challengeId);
+    const today = new Date().toISOString().slice(0, 10);
+    if (target && (target.checkedInToday || target.lastCheckInDate === today)) {
+      Alert.alert('Đã điểm danh hôm nay', 'Bạn đã điểm danh thử thách này trong ngày hôm nay rồi. Hãy quay lại vào ngày mai nhé!');
+      return;
+    }
+
+    const res = await dispatch(checkInChallengeAsync(challengeId)).unwrap();
+    if (res.alreadyCheckedInToday) {
+      Alert.alert('Đã điểm danh hôm nay', 'Hôm nay bạn đã hoàn thành điểm danh thử thách này rồi.');
+      return;
+    }
+
+    const dailySaving = target
+      ? target.dailySavingsAmount ?? Math.round(target.potentialSavings / Math.max(1, target.targetDays))
+      : 0;
+    const nextDays = target ? Math.min(target.targetDays, target.currentDays + 1) : 1;
+    const totalSaved = dailySaving * nextDays;
+
+    dispatch(
+      pushActivityNotification({
+        title: `Điểm danh thử thách "${target?.title || 'Tài chính'}"`,
+        message: `Đã điểm danh ngày ${nextDays}/${target?.targetDays || 1}, tiết kiệm thêm +${formatCurrency(dailySaving)} hôm nay (tổng tích lũy ${formatCurrency(totalSaved)}).`,
+        type: 'INCOME',
+      })
+    );
+
+    Alert.alert(
+      '🎉 Điểm danh thành công',
+      `Hôm nay bạn đã tiết kiệm được +${formatCurrency(dailySaving)}!\nTổng đã tiết kiệm từ thử thách này: ${formatCurrency(totalSaved)} (${nextDays}/${target?.targetDays || 1} ngày).`
+    );
   };
 
   return (
@@ -347,14 +414,29 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
           </AnimatedCard>
 
           {/* Challenges List */}
-          <View style={styles.sectionTitleRow}>
-            <MaterialIcons name="flag" size={20} color={Colors.primary} />
-            <Text style={styles.sectionTitle}>Thử Thách Rèn Luyện Tài Chính</Text>
+          <View style={[styles.sectionTitleRow, { justifyContent: 'space-between' }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <MaterialIcons name="flag" size={20} color={Colors.primary} />
+              <Text style={styles.sectionTitle}>Thử Thách Rèn Luyện Tài Chính</Text>
+            </View>
+            <TouchableOpacity
+              style={styles.addChallengeBtn}
+              onPress={() => setCreateChallengeModalVisible(true)}
+              activeOpacity={0.8}
+            >
+              <MaterialIcons name="add" size={16} color={Colors.textWhite} />
+              <Text style={styles.addChallengeBtnText}>Tạo thử thách</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={styles.challengesList}>
             {challenges.map((ch) => {
               const isCompleted = ch.status === 'COMPLETED';
+              const today = new Date().toISOString().slice(0, 10);
+              const isCheckedInToday = Boolean(ch.checkedInToday || ch.lastCheckInDate === today);
+              const dailySaving =
+                ch.dailySavingsAmount ?? Math.round(ch.potentialSavings / Math.max(1, ch.targetDays));
+              const savedSoFar = dailySaving * ch.currentDays;
               const progressPercent = Math.min(100, Math.round((ch.currentDays / ch.targetDays) * 100));
 
               return (
@@ -377,7 +459,10 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
                       <Text style={styles.challengeTitle}>{ch.title}</Text>
                       <Text style={styles.challengeDesc}>{ch.description}</Text>
                       <Text style={styles.potentialSavingText}>
-                        Tiết kiệm dự kiến: +{formatCurrency(ch.potentialSavings)}
+                        Mỗi ngày điểm danh tiết kiệm: +{formatCurrency(dailySaving)} / ngày
+                      </Text>
+                      <Text style={styles.savedSoFarText}>
+                        Đã tích lũy: {formatCurrency(savedSoFar)} / Mục tiêu {formatCurrency(ch.potentialSavings)}
                       </Text>
                     </View>
                   </View>
@@ -391,6 +476,11 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
                       <View style={styles.completedBadge}>
                         <MaterialIcons name="verified" size={14} color={Colors.income} />
                         <Text style={styles.completedBadgeText}>Đạt huy hiệu</Text>
+                      </View>
+                    ) : isCheckedInToday ? (
+                      <View style={styles.lockedCheckInBadge}>
+                        <MaterialIcons name="lock" size={14} color={Colors.income} />
+                        <Text style={styles.lockedCheckInText}>Đã điểm danh hôm nay</Text>
                       </View>
                     ) : (
                       <TouchableOpacity
@@ -423,6 +513,74 @@ export const WhatIfSimulatorScreen: React.FC<WhatIfSimulatorScreenProps> = ({ na
       )}
 
       <View style={{ height: 100 }} />
+
+      {/* MODAL TẠO THỬ THÁCH & MỤC TIÊU MỚI */}
+      <Modal visible={createChallengeModalVisible} transparent animationType="slide">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Tạo Thử Thách & Mục Tiêu Mới</Text>
+              <TouchableOpacity onPress={() => setCreateChallengeModalVisible(false)}>
+                <MaterialIcons name="close" size={24} color={Colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.inputLabel}>Tên thử thách</Text>
+            <TextInput
+              style={styles.textInput}
+              value={newChallengeTitle}
+              onChangeText={setNewChallengeTitle}
+              placeholder="Ví dụ: Không trà sữa 14 ngày, Bỏ ăn vặt..."
+              placeholderTextColor={Colors.textMuted}
+            />
+
+            <Text style={styles.inputLabel}>Mô tả mục tiêu</Text>
+            <TextInput
+              style={styles.textInput}
+              value={newChallengeDesc}
+              onChangeText={setNewChallengeDesc}
+              placeholder="Ví dụ: Tự nấu cơm mang đi làm để tiết kiệm"
+              placeholderTextColor={Colors.textMuted}
+            />
+
+            <Text style={styles.inputLabel}>Số ngày thực hiện</Text>
+            <TextInput
+              style={styles.textInput}
+              value={newChallengeDays}
+              onChangeText={(v) => setNewChallengeDays(v.replace(/[^0-9]/g, ''))}
+              keyboardType="numeric"
+              placeholder="14"
+              placeholderTextColor={Colors.textMuted}
+            />
+
+            <Text style={styles.inputLabel}>Số tiền mục tiêu đạt được (VNĐ)</Text>
+            <TextInput
+              style={styles.textInput}
+              value={newChallengeTargetSavings}
+              onChangeText={(v) => setNewChallengeTargetSavings(v.replace(/[^0-9]/g, ''))}
+              keyboardType="numeric"
+              placeholder="1000000"
+              placeholderTextColor={Colors.textMuted}
+            />
+
+            <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.income, marginTop: 6 }}>
+              ≈ Tiết kiệm mỗi ngày điểm danh: +
+              {formatCurrency(
+                Math.round(
+                  (Number(newChallengeTargetSavings.replace(/[^0-9]/g, '')) || 0) /
+                    Math.max(1, parseInt(newChallengeDays.replace(/[^0-9]/g, ''), 10) || 1)
+                )
+              )}{' '}
+              / ngày
+            </Text>
+
+            <TouchableOpacity style={[styles.saveChallengeBtn, { marginTop: 18 }]} onPress={handleCreateChallenge}>
+              <MaterialIcons name="flag" size={18} color={Colors.textWhite} />
+              <Text style={styles.saveChallengeBtnText}>Lưu & Bắt Đầu Thử Thách</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 };
@@ -794,6 +952,81 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.income,
     marginTop: 4,
+  },
+  savedSoFarText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: Colors.primary,
+    marginTop: 2,
+  },
+  lockedCheckInBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.incomeLight,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.md,
+    borderWidth: 1,
+    borderColor: Colors.income,
+  },
+  lockedCheckInText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: Colors.income,
+  },
+  addChallengeBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: BorderRadius.full,
+  },
+  addChallengeBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: Colors.textWhite,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: Colors.surface,
+    borderTopLeftRadius: BorderRadius.xxl,
+    borderTopRightRadius: BorderRadius.xxl,
+    padding: Spacing.xl,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingBottom: Spacing.sm,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.border,
+    marginBottom: Spacing.sm,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: Colors.textPrimary,
+  },
+  saveChallengeBtn: {
+    height: 48,
+    borderRadius: BorderRadius.lg,
+    backgroundColor: Colors.primary,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  saveChallengeBtnText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: Colors.textWhite,
   },
   challengeProgressRow: {
     flexDirection: 'row',

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -16,11 +16,19 @@ import { AnimatedCard } from '../components/ui/AnimatedCard';
 
 interface TransactionsScreenProps {
   navigation: any;
+  route?: any;
 }
 
-export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigation }) => {
+export const TransactionsScreen: React.FC<TransactionsScreenProps> = ({ navigation, route }) => {
   const dispatch = useAppDispatch();
   const { transactions, filterType, searchQuery } = useAppSelector((state) => state.expense);
+
+  useEffect(() => {
+    if (route?.params?.categoryName) {
+      dispatch(setFilterType('ALL'));
+      dispatch(setSearchQuery(route.params.categoryName));
+    }
+  }, [dispatch, route?.params?.categoryName]);
   const PAGE_SIZE = 5;
   const [currentPage, setCurrentPage] = useState(1);
 

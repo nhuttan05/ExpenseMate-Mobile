@@ -1,5 +1,28 @@
 import { apiClient } from './client';
-import { Transaction } from '../types';
+import { JarCode, Transaction } from '../types';
+
+const inferJarCodeFromCategory = (categoryId?: string | null): JarCode | undefined => {
+  switch (categoryId) {
+    case 'cat_food':
+    case 'cat_utilities':
+    case 'cat_bills':
+    case 'cat_transport':
+    case 'cat_health':
+      return 'NEC';
+    case 'cat_cafe':
+    case 'cat_shopping':
+    case 'cat_entertainment':
+      return 'PLAY';
+    case 'cat_education':
+      return 'EDU';
+    case 'cat_investment':
+      return 'FFA';
+    case 'cat_give':
+      return 'GIVE';
+    default:
+      return undefined;
+  }
+};
 
 export interface ExchangeRateResponse {
   base: string;
@@ -35,6 +58,33 @@ export const getExchangeRates = async (): Promise<Record<string, number>> => {
     JPY: 165,
     VND: 1,
   };
+};
+
+export const fetchRemoteTransactions = async (): Promise<Transaction[]> => {
+  const response = await apiClient.get<{ data: any[] }>('/transactions?limit=100');
+  const rows = response.data?.data || [];
+  return rows.map((row) => ({
+    id: row.clientId || row.id,
+    title: row.title,
+    amount: Number(row.amount),
+    type: row.type,
+    category: row.category || {
+      id: row.categoryId || 'cat_other',
+      name: row.type === 'INCOME' ? 'Thu nhập' : 'Khác',
+      icon: 'receipt-long',
+      color: '#64748B',
+      backgroundColor: '#F1F5F9',
+      type: row.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+    },
+    date: typeof row.date === 'string' ? row.date.slice(0, 10) : new Date().toISOString().slice(0, 10),
+    formattedTime: row.formattedTime || (typeof row.date === 'string' ? row.date.slice(0, 10) : undefined),
+    paymentMethod: row.paymentMethod || 'Tiền mặt',
+    walletId: row.walletId || undefined,
+    targetWalletId: row.targetWalletId || undefined,
+    note: row.note || undefined,
+    attachments: Array.isArray(row.attachments) ? row.attachments : undefined,
+    jarCode: row.jarCode || inferJarCodeFromCategory(row.categoryId || row.category?.id),
+  }));
 };
 
 /**

@@ -13,6 +13,7 @@ import { useAppDispatch, useAppSelector } from '../redux/store';
 import { addTransactionAsync } from '../redux/slices/expenseSlice';
 import { categories } from '../data/mockData';
 import { Category, TransactionType, JarCode } from '../types';
+import { pushActivityNotification } from '../redux/slices/notificationSlice';
 import { AIService } from '../services/aiService';
 import { AiApi, ParsedAiTransaction } from '../api/aiApi';
 import { getApiAccessToken } from '../api/client';
@@ -113,6 +114,26 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
     }
 
     const selectedWallet = wallets.find((w) => w.id === effectiveWalletId);
+    if (selectedWallet && type === 'EXPENSE') {
+      if (selectedWallet.type !== 'CREDIT' && selectedWallet.balance < numericAmount) {
+        showAppNotice(
+          'Số dư ví không đủ',
+          `Ví "${selectedWallet.name}" hiện chỉ còn ${selectedWallet.balance.toLocaleString('vi-VN')} đ, không đủ để chi ${numericAmount.toLocaleString('vi-VN')} đ.`
+        );
+        return;
+      }
+      if (
+        selectedWallet.type === 'CREDIT' &&
+        selectedWallet.creditLimit &&
+        Math.abs(selectedWallet.balance) + numericAmount > selectedWallet.creditLimit
+      ) {
+        showAppNotice(
+          'Vượt hạn mức thẻ tín dụng',
+          `Thẻ "${selectedWallet.name}" chỉ còn hạn mức khả dụng ${(selectedWallet.creditLimit - Math.abs(selectedWallet.balance)).toLocaleString('vi-VN')} đ.`
+        );
+        return;
+      }
+    }
 
     setSaving(true);
     try {
@@ -130,6 +151,14 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
           note: note.trim() || undefined,
         })
       ).unwrap();
+
+      dispatch(
+        pushActivityNotification({
+          title: type === 'INCOME' ? `Nhận khoản thu: ${title.trim()}` : `Chi tiêu: ${title.trim()}`,
+          message: `${type === 'INCOME' ? '+' : '-'}${numericAmount.toLocaleString('vi-VN')} đ • ${selectedWallet?.name || 'Ví'}`,
+          type: type === 'INCOME' ? 'INCOME' : 'INFO',
+        })
+      );
 
       showAppNotice('Lưu thành công', 'Giao dịch đã được lưu và số dư đã được cập nhật.', () => navigation.goBack());
     } catch (error: any) {

@@ -5,9 +5,14 @@ CREATE TABLE IF NOT EXISTS users (
   name VARCHAR(120) NOT NULL,
   email VARCHAR(320) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  active_session_id VARCHAR(120),
+  sync_version BIGINT NOT NULL DEFAULT 1,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS active_session_id VARCHAR(120);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS sync_version BIGINT NOT NULL DEFAULT 1;
 
 -- Demo account used by the mobile login form.
 -- Password: Password123!
@@ -74,6 +79,7 @@ CREATE TABLE IF NOT EXISTS transactions (
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS client_id VARCHAR(120);
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS wallet_id VARCHAR(120);
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS target_wallet_id VARCHAR(120);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS jar_code VARCHAR(20);
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE transactions ALTER COLUMN category_id DROP NOT NULL;
 
@@ -216,9 +222,12 @@ CREATE TABLE IF NOT EXISTS challenges (
   icon VARCHAR(80) NOT NULL DEFAULT 'flag',
   status VARCHAR(20) NOT NULL DEFAULT 'NOT_STARTED' CHECK (status IN ('NOT_STARTED', 'IN_PROGRESS', 'COMPLETED')),
   badge_name VARCHAR(120) NOT NULL,
+  last_check_in_date DATE,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (user_id, id)
 );
+
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS last_check_in_date DATE;
 
 INSERT INTO categories (id, user_id, name, icon, color, background_color, type)
 VALUES

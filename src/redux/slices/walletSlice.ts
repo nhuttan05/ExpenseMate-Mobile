@@ -41,17 +41,17 @@ export const loadWalletsAndJars = createAsyncThunk('wallet/loadWalletsAndJars', 
         try { await FinanceApi.createWallet(wallet); } catch { /* Keep local data when the item already exists. */ }
       }));
     }
-    const localWalletIds = new Set(localWallets.map((w) => w.id));
+    const remoteWalletIds = new Set(remoteWallets.map((rw) => rw.id));
     const mergedWallets =
-      localWallets.length > 0
-        ? [...localWallets, ...remoteWallets.filter((rw) => !localWalletIds.has(rw.id))]
-        : remoteWallets;
+      remoteWallets.length > 0
+        ? [...remoteWallets, ...localWallets.filter((lw) => !remoteWalletIds.has(lw.id))]
+        : localWallets;
 
-    const localJarCodes = new Set(localJars.map((j) => j.code));
+    const remoteJarCodes = new Set(remoteJars.map((rj) => rj.code));
     const mergedJars =
-      localJars.length > 0
-        ? [...localJars, ...remoteJars.filter((rj) => !localJarCodes.has(rj.code))]
-        : remoteJars;
+      remoteJars.length > 0
+        ? [...remoteJars, ...localJars.filter((lj) => !remoteJarCodes.has(lj.code))]
+        : localJars;
 
     return {
       wallets: mergedWallets,
@@ -145,6 +145,17 @@ export const setWalletExactBalanceAsync = createAsyncThunk(
     recordAdjustment?: boolean;
   }) => {
     await setWalletExactBalance(walletId, newBalance, note, recordAdjustment ?? true);
+    if (getApiAccessToken()) {
+      try {
+        await FinanceApi.setWalletBalance(walletId, {
+          newBalance,
+          note,
+          recordAdjustment: recordAdjustment ?? true,
+        });
+      } catch {
+        /* Local-first offline fallback. */
+      }
+    }
     return { walletId, newBalance };
   }
 );

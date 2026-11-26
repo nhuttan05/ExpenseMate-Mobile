@@ -86,7 +86,7 @@ Backend hiện có các nhóm API:
 
 PostgreSQL chạy trong container với cổng host `5433` (container `5432`); backend chạy ở cổng `3000`.
 
-Khi chạy Expo Web trên chính máy tính, app tự dùng hostname hiện tại và backend ở cổng `3000`. Nếu chạy trên điện thoại thật, tạo file `.env` từ `.env.example`, thay `YOUR_COMPUTER_LAN_IP` bằng IPv4 của máy tính (ví dụ `192.168.1.10`), rồi khởi động lại Expo bằng `npx expo start -c`. Điện thoại và máy tính phải cùng mạng LAN; không dùng `localhost` trên điện thoại.
+Khi phát triển (`npm start`, `npm run tunnel`, `npm run web`), Metro tự proxy `/api/v1` và `/health` tới backend `localhost:3000`, nên **không cần tạo `.env` hay sửa IP** trên bất kỳ thiết bị/mạng nào (LAN, tunnel 4G, emulator, web). Chỉ cần `docker compose up -d` trên máy chạy Expo. `EXPO_PUBLIC_API_URL` chỉ dùng khi trỏ tới server triển khai thật. `npm start` tự chọn IP Wi-Fi/Ethernet thật (bỏ qua VPN/ảo); nếu điện thoại khác mạng hoặc bị tường lửa chặn, dùng `npm run tunnel`.
 
 ---
 

@@ -5,12 +5,12 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  SafeAreaView,
   TextInput,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors, Spacing, BorderRadius, Shadows } from '../constants/theme';
 import { useAppDispatch, useAppSelector } from '../redux/store';
 import { addMessage } from '../redux/slices/aiSlice';
@@ -30,6 +30,8 @@ export const AIAssistantScreen: React.FC<AIAssistantScreenProps> = ({ navigation
   const dispatch = useAppDispatch();
   const { messages } = useAppSelector((state) => state.ai);
   const { transactions, monthlyIncome, monthlyExpense } = useAppSelector((state) => state.expense);
+  const { wallets, jars } = useAppSelector((state) => state.wallet);
+  const { budgets } = useAppSelector((state) => state.budget);
 
   const [inputText, setInputText] = useState('');
   const scrollViewRef = useRef<any>(null);
@@ -80,7 +82,7 @@ export const AIAssistantScreen: React.FC<AIAssistantScreenProps> = ({ navigation
       }
     }
 
-    const parsedTransaction = AIService.parseNaturalLanguage(text);
+    const parsedTransaction = AIService.parseNaturalLanguage(text, wallets);
     if (parsedTransaction) {
       dispatch(addTransactionAsync({
         title: parsedTransaction.title,
@@ -89,7 +91,7 @@ export const AIAssistantScreen: React.FC<AIAssistantScreenProps> = ({ navigation
         category: parsedTransaction.category,
         date: new Date().toISOString().split('T')[0],
         formattedTime: 'Vừa xong',
-        paymentMethod: 'Tiền mặt',
+        paymentMethod: wallets.find((w) => w.id === parsedTransaction.walletId)?.name || 'Tiền mặt',
         walletId: parsedTransaction.walletId,
         jarCode: parsedTransaction.jarCode,
       }));
@@ -97,26 +99,24 @@ export const AIAssistantScreen: React.FC<AIAssistantScreenProps> = ({ navigation
 
     // AI Processing
     setTimeout(() => {
-      const lower = text.toLowerCase();
-      let reply = parsedTransaction
-        ? `Đã tạo khoản chi ${parsedTransaction.title} trị giá ${parsedTransaction.amount.toLocaleString('vi-VN')} đ trong danh mục ${parsedTransaction.category.name}.`
-        : 'Tôi đã phân tích dữ liệu tài chính của bạn.';
-      let suggestions: string[] | undefined = undefined;
+      let reply: string;
+      let suggestions: string[] | undefined;
 
-      if (lower.includes('phân tích') || lower.includes('chi tiêu')) {
-        const { savingsRate, insights } = AIService.generateInsights(
+      if (parsedTransaction) {
+        const usedWallet = wallets.find((w) => w.id === parsedTransaction.walletId);
+        reply = `Đã tạo khoản chi ${parsedTransaction.title} trị giá ${parsedTransaction.amount.toLocaleString('vi-VN')} đ trong danh mục ${parsedTransaction.category.name}${usedWallet ? ` (trừ từ ${usedWallet.name})` : ''}.`;
+        suggestions = ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này'];
+      } else {
+        const localAnswer = AIService.answerLocalQuestion(text, {
+          wallets,
+          jars,
           transactions,
+          budgets,
           monthlyIncome,
-          monthlyExpense
-        );
-        reply = `Theo tính toán AI từ dữ liệu SQLite:\n• Tổng thu: ${monthlyIncome.toLocaleString('vi-VN')} đ\n• Tổng chi: ${monthlyExpense.toLocaleString('vi-VN')} đ\n• Tỷ lệ tiết kiệm: ${savingsRate}%\n\nĐánh giá:\n${insights.map((i: string) => `✓ ${i}`).join('\n')}`;
-        suggestions = ['Làm sao để tiết kiệm 5 triệu?', 'Hạn mức ăn uống hiện tại'];
-      } else if (lower.includes('ăn uống') || lower.includes('ngân sách')) {
-        reply =
-          'Danh mục Ăn uống & Tiêu dùng đang chi 8.200.000 đ (82% hạn mức 10 triệu). ExpenseMate AI đề xuất bạn nên giới hạn mức ăn ngoài dưới 200.000 đ/ngày trong những ngày còn lại của tháng.';
-      } else if (lower.includes('tiết kiệm') || lower.includes('5 triệu')) {
-        reply =
-          'Để tích lũy thêm 5.000.000 đ tháng tới, AI khuyên bạn:\n1. Tự nấu ăn tối (tiết kiệm ~2.500.000 đ)\n2. Tối ưu gói cước & dịch vụ đăng ký định kỳ (~500.000 đ)\n3. Trì hoãn mua sắm đồ công nghệ/quần áo không cấp thiết (~2.000.000 đ).';
+          monthlyExpense,
+        });
+        reply = localAnswer.reply;
+        suggestions = localAnswer.suggestions;
       }
 
       const botMsg: AIChatMessage = {
@@ -127,13 +127,14 @@ export const AIAssistantScreen: React.FC<AIAssistantScreenProps> = ({ navigation
         suggestions,
       };
       dispatch(addMessage(botMsg));
-    }, 400);
+    }, 350);
   };
 
   const samplePrompts = [
+    'Số dư các ví của tôi?',
     'Phân tích chi tiêu tháng này của tôi',
-    'Tôi còn bao nhiêu tiền ngân sách ăn uống?',
-    'Làm thế nào để tiết kiệm 5 triệu tháng tới?',
+    '6 hũ tài chính còn bao nhiêu?',
+    'Hôm nay uống trà sữa 45k trừ ví momo',
   ];
 
   return (

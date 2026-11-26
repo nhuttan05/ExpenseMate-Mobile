@@ -1,4 +1,4 @@
-import { Category, Transaction, Wallet, JarCode, WhatIfScenario, FinancialHealth } from '../types';
+import { Category, Transaction, Wallet, JarCode, JarEnvelope, Budget, WhatIfScenario, FinancialHealth } from '../types';
 import { categories, initialWallets, initialHealth } from '../data/mockData';
 
 export const AIService = {
@@ -336,5 +336,117 @@ export const AIService = {
     ];
 
     return { savingsRate, insights };
+  },
+
+  /**
+   * Trả lời thông minh theo ngữ cảnh Ví, Số dư, 6 Hũ, Ngân sách & Ràng buộc ngoài lề
+   */
+  answerLocalQuestion: (
+    text: string,
+    ctx: {
+      wallets: Wallet[];
+      jars: JarEnvelope[];
+      transactions: Transaction[];
+      budgets: Budget[];
+      monthlyIncome: number;
+      monthlyExpense: number;
+    }
+  ): { reply: string; suggestions?: string[] } => {
+    const lower = text.toLowerCase().trim();
+    const financeKeywords = [
+      'ví', 'số dư', 'tiền', 'chi', 'thu', 'ngân sách', 'hũ', 'tiết kiệm', 'giao dịch',
+      'nợ', 'vay', 'định kỳ', 'hóa đơn', 'thẻ', 'tài khoản', 'phân tích', 'báo cáo',
+      'thử thách', 'kế hoạch', 'mô phỏng', 'what-if', 'expensemate', 'ăn uống', 'mua',
+      'lương', 'thưởng', 'chuyển khoản', 'đầu tư', 'tài chính', 'dư', 'còn bao nhiêu',
+      'hạn mức', 'mục tiêu', 'jars', 'giúp', 'hướng dẫn', 'chào', 'hello', 'hi',
+    ];
+
+    if (lower && !financeKeywords.some((kw) => lower.includes(kw))) {
+      return {
+        reply:
+          'Xin lỗi, tôi là Trợ lý Tài chính ExpenseMate AI nên chỉ hỗ trợ các câu hỏi liên quan đến ví ảo, số dư nguồn tiền, giao dịch thu/chi, ngân sách 6 hũ và kế hoạch tài chính trong hệ thống.\n\nBạn có thể hỏi tôi:\n• "Số dư các ví hiện tại của tôi?"\n• "Phân tích chi tiêu tháng này"\n• "Hôm nay ăn trưa 50k trừ ví momo"',
+        suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
+      };
+    }
+
+    const liquidWallets = ctx.wallets.filter((w) => w.type !== 'CREDIT' && !w.isExcludedFromTotal);
+    const totalLiquid = liquidWallets.reduce((s, w) => s + w.balance, 0);
+    const creditDebt = ctx.wallets
+      .filter((w) => w.type === 'CREDIT')
+      .reduce((s, w) => s + Math.abs(w.balance), 0);
+
+    if (
+      lower.includes('ví') ||
+      lower.includes('số dư') ||
+      lower.includes('nguồn tiền') ||
+      lower.includes('còn bao nhiêu') ||
+      lower.includes('tài khoản') ||
+      lower.includes('thẻ')
+    ) {
+      if (ctx.wallets.length === 0) {
+        return {
+          reply: 'Hiện chưa có ví nào trong hệ thống. Bạn hãy vào mục "Ví ảo" để tạo nguồn tiền đầu tiên.',
+          suggestions: ['Phân tích chi tiêu tháng này'],
+        };
+      }
+      const lines = ctx.wallets
+        .map((w) => {
+          const icon = w.type === 'CREDIT' ? '💳' : w.type === 'BANK' ? '🏦' : w.type === 'E_WALLET' ? '📱' : w.type === 'SAVINGS' ? '🐷' : '💵';
+          return `${icon} ${w.name}: ${w.balance.toLocaleString('vi-VN')} đ`;
+        })
+        .join('\n');
+      return {
+        reply: `Tổng quan nguồn tiền khả dụng trong hệ thống:\n• Tổng tiền khả dụng: ${totalLiquid.toLocaleString('vi-VN')} đ\n${creditDebt > 0 ? `• Dư nợ thẻ tín dụng: -${creditDebt.toLocaleString('vi-VN')} đ\n` : ''}\nChi tiết ${ctx.wallets.length} ví:\n${lines}`,
+        suggestions: ['Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
+      };
+    }
+
+    if (lower.includes('hũ') || lower.includes('jar')) {
+      const jarLines = ctx.jars
+        .map((j) => `• ${j.vietnameseName}: Hạn mức ${j.allocatedAmount.toLocaleString('vi-VN')} đ • Đã dùng ${j.spentAmount.toLocaleString('vi-VN')} đ`)
+        .join('\n');
+      return {
+        reply: `Tình hình 6 Hũ Tài Chính của bạn:\n${jarLines || 'Chưa có dữ liệu 6 hũ.'}`,
+        suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này'],
+      };
+    }
+
+    if (lower.includes('phân tích') || lower.includes('chi tiêu')) {
+      const { savingsRate, insights } = AIService.generateInsights(
+        ctx.transactions,
+        ctx.monthlyIncome,
+        ctx.monthlyExpense
+      );
+      return {
+        reply: `Phân tích tài chính từ dữ liệu hệ thống:\n• Tiền khả dụng các ví: ${totalLiquid.toLocaleString('vi-VN')} đ\n• Tổng thu: ${ctx.monthlyIncome.toLocaleString('vi-VN')} đ\n• Tổng chi: ${ctx.monthlyExpense.toLocaleString('vi-VN')} đ\n• Tỷ lệ tiết kiệm: ${savingsRate}%\n\nĐánh giá:\n${insights.map((i) => `✓ ${i}`).join('\n')}`,
+        suggestions: ['Số dư các ví của tôi?', '6 hũ tài chính còn bao nhiêu?'],
+      };
+    }
+
+    if (lower.includes('ngân sách') || lower.includes('ăn uống')) {
+      const targetBudget = ctx.budgets[0];
+      if (targetBudget) {
+        const pct = targetBudget.allocatedAmount > 0
+          ? Math.round((targetBudget.spentAmount / targetBudget.allocatedAmount) * 100)
+          : 0;
+        return {
+          reply: `Ngân sách "${targetBudget.categoryName}" hiện đã dùng ${targetBudget.spentAmount.toLocaleString('vi-VN')} đ / ${targetBudget.allocatedAmount.toLocaleString('vi-VN')} đ (${pct}%).`,
+          suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này'],
+        };
+      }
+    }
+
+    if (lower.includes('tiết kiệm') || lower.includes('5 triệu')) {
+      return {
+        reply:
+          `Với tổng tiền khả dụng hiện tại ${totalLiquid.toLocaleString('vi-VN')} đ, để tích lũy thêm 5.000.000 đ tháng tới bạn nên:\n1. Tối ưu chi tiêu ăn ngoài (~2.500.000 đ)\n2. Rà soát các khoản định kỳ ít dùng (~500.000 đ)\n3. Trích tự động vào Hũ Tự do tài chính ngay khi nhận lương (~2.000.000 đ).`,
+        suggestions: ['Số dư các ví của tôi?', '6 hũ tài chính còn bao nhiêu?'],
+      };
+    }
+
+    return {
+      reply: `Tôi đang theo dõi ${ctx.wallets.length} ví khả dụng với tổng số dư ${totalLiquid.toLocaleString('vi-VN')} đ. Bạn có thể hỏi số dư từng ví, phân tích chi tiêu, 6 hũ hoặc nhập giao dịch nhanh (VD: "Hôm nay ăn trưa 50k trừ ví momo").`,
+      suggestions: ['Số dư các ví của tôi?', 'Phân tích chi tiêu tháng này', '6 hũ tài chính còn bao nhiêu?'],
+    };
   },
 };

@@ -3,6 +3,39 @@ import { UserProfile, UserRole, UserAccountStatus, SystemAuditLog } from '../../
 import { mockUser, initialSystemUsers, initialAuditLogs, accountStores } from '../../data/mockData';
 
 const DARK_STORAGE_KEY_PREFIX = 'expensemate_darkmode_';
+const darkModeMemoryMap: Record<string, boolean> = {};
+const PROFILE_STORAGE_KEY_PREFIX = 'expensemate_profile_';
+const profileMemoryMap: Record<string, Partial<UserProfile>> = {};
+
+export const getSavedProfileForAccount = (userId: string): Partial<UserProfile> => {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY_PREFIX + userId);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        profileMemoryMap[userId] = parsed;
+        return parsed;
+      }
+    }
+  } catch {}
+  return profileMemoryMap[userId] || {};
+};
+
+export const persistProfileForAccount = (userId: string, patch: Partial<UserProfile>): void => {
+  const merged = { ...(profileMemoryMap[userId] || {}), ...patch };
+  profileMemoryMap[userId] = merged;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PROFILE_STORAGE_KEY_PREFIX + userId, JSON.stringify(merged));
+    }
+  } catch {}
+  if (accountStores[userId]) {
+    accountStores[userId] = {
+      ...accountStores[userId],
+      user: { ...accountStores[userId].user, ...patch },
+    };
+  }
+};
 
 export const getSavedDarkModeForAccount = (userId: string, defaultVal: boolean = false): boolean => {
   try {
@@ -11,6 +44,9 @@ export const getSavedDarkModeForAccount = (userId: string, defaultVal: boolean =
       if (val !== null) return val === 'true';
     }
   } catch {}
+  if (darkModeMemoryMap[userId] !== undefined) {
+    return darkModeMemoryMap[userId];
+  }
   if (accountStores[userId]?.user?.isDarkMode !== undefined) {
     return !!accountStores[userId].user.isDarkMode;
   }
@@ -18,13 +54,17 @@ export const getSavedDarkModeForAccount = (userId: string, defaultVal: boolean =
 };
 
 export const persistDarkModeForAccount = (userId: string, isDark: boolean): void => {
+  darkModeMemoryMap[userId] = isDark;
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(DARK_STORAGE_KEY_PREFIX + userId, isDark ? 'true' : 'false');
     }
   } catch {}
   if (accountStores[userId]) {
-    accountStores[userId].user.isDarkMode = isDark;
+    accountStores[userId] = {
+      ...accountStores[userId],
+      user: { ...accountStores[userId].user, isDarkMode: isDark },
+    };
   }
 };
 
@@ -43,8 +83,8 @@ const initialState: AuthState = {
   currentUser: { ...mockUser, isDarkMode: initialDark },
   isAuthenticated: false,
   activeViewMode: mockUser.role,
-  usersList: initialSystemUsers,
-  auditLogs: initialAuditLogs,
+  usersList: initialSystemUsers.map((u) => ({ ...u })),
+  auditLogs: initialAuditLogs.map((l) => ({ ...l })),
   isDarkMode: initialDark,
 };
 
@@ -53,17 +93,19 @@ export const authSlice = createSlice({
   initialState,
   reducers: {
     setCurrentUser: (state, action: PayloadAction<UserProfile>) => {
-      // Khôi phục chính xác chế độ Sáng/Tối đã lưu của riêng account này
+      // Khôi phục chính xác chế độ Sáng/Tối & hồ sơ đã lưu của riêng account này
       const userDark = getSavedDarkModeForAccount(
         action.payload.id,
         action.payload.isDarkMode ?? false
       );
+      const savedProfile = getSavedProfileForAccount(action.payload.id);
       state.currentUser = {
         ...action.payload,
+        ...savedProfile,
         isDarkMode: userDark,
       };
       state.isAuthenticated = true;
-      state.activeViewMode = action.payload.role;
+      state.activeViewMode = state.currentUser.role;
       state.isDarkMode = userDark;
     },
     updateCurrentUserProfile: (
@@ -74,6 +116,7 @@ export const authSlice = createSlice({
         ...state.currentUser,
         ...action.payload,
       };
+      persistProfileForAccount(state.currentUser.id, action.payload);
       // Đồng bộ trong danh sách usersList
       const idx = state.usersList.findIndex((u) => u.id === state.currentUser.id);
       if (idx !== -1) {
@@ -170,7 +213,7 @@ export const authSlice = createSlice({
       });
     },
     logout: (state) => {
-      state.currentUser = mockUser;
+      state.currentUser = { ...mockUser };
       state.isAuthenticated = false;
       state.activeViewMode = 'USER';
     },

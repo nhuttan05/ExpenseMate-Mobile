@@ -14,6 +14,7 @@
     "expo-font": "~58.0.11",
     "expo-image-picker": "~58.0.10",
     "expo-linear-gradient": "~58.0.3",
+    "expo-local-authentication": "~58.0.3",
     "expo-sqlite": "~58.0.15",
     "expo-status-bar": "~58.0.4",
     "react": "19.3.0",
@@ -32,10 +33,10 @@
     "typescript": "~6.0.3"
   },
   "scripts": {
-    "start": "expo start",
+    "start": "node scripts/start-lan.js",
     "tunnel": "expo start --tunnel ngrok",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "node scripts/start-lan.js --android",
+    "ios": "node scripts/start-lan.js --ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",

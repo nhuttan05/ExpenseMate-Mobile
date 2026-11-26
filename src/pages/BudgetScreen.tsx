@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
-import { Colors, Spacing, BorderRadius, Shadows } from '../constants/theme';
+import { Colors, DarkColors, Spacing, BorderRadius, Shadows } from '../constants/theme';
 import { formatCurrency } from '../utils/formatters';
 import { useAppDispatch, useAppSelector } from '../redux/store';
 import { loadBudgets } from '../redux/slices/budgetSlice';
@@ -25,6 +25,8 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ navigation }) => {
   const { budgets, totalAllocated } = useAppSelector((state) => state.budget);
   const { transactions, monthlyExpense } = useAppSelector((state) => state.expense);
   const { jars } = useAppSelector((state) => state.wallet);
+  const { isDarkMode } = useAppSelector((state) => state.auth);
+  const theme = isDarkMode ? DarkColors : Colors;
 
   useEffect(() => {
     dispatch(loadBudgets());
@@ -33,22 +35,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ navigation }) => {
 
   // TÍNH TOÁN REALTIME CHO 6 HŨ TỪ TRANSACTIONS
   const realtimeJars = useMemo(() => {
-    return jars.map((jar) => {
-      const txSpent = transactions
-        .filter(
-          (t) =>
-            t.type === 'EXPENSE' &&
-            (t.jarCode === jar.code || t.category?.jarCode === jar.code)
-        )
-        .reduce((sum, t) => sum + t.amount, 0);
-
-      const effectiveSpent = txSpent > 0 ? txSpent : jar.spentAmount;
-
-      return {
-        ...jar,
-        spentAmount: effectiveSpent,
-      };
-    });
+    return jars.map((jar) => { const inferJar = (catId?: string) => (catId === 'cat_cafe' || catId === 'cat_shopping' || catId === 'cat_entertainment' ? 'PLAY' : catId === 'cat_education' ? 'EDU' : catId === 'cat_investment' ? 'FFA' : catId === 'cat_give' ? 'GIVE' : 'NEC'); const txSpent = transactions.filter((t) => t.type === 'EXPENSE' && (t.jarCode || t.category?.jarCode || inferJar(t.category?.id)) === jar.code).reduce((sum, t) => sum + t.amount, 0); const effectiveSpent = txSpent > 0 ? txSpent : jar.spentAmount; return { ...jar, spentAmount: effectiveSpent }; });
   }, [jars, transactions]);
 
   const percentage = Math.min(Math.round((monthlyExpense / totalAllocated) * 100), 100);
@@ -58,7 +45,7 @@ export const BudgetScreen: React.FC<BudgetScreenProps> = ({ navigation }) => {
     <ScreenContainer>
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Quản lý ngân sách</Text>
+        <View style={styles.headerLeft}><TouchableOpacity style={[styles.backBtn, { backgroundColor: theme.surface, borderColor: theme.border }]} onPress={() => (navigation.canGoBack() ? navigation.goBack() : navigation.navigate('Main'))} activeOpacity={0.75}><MaterialIcons name="arrow-back" size={22} color={theme.textPrimary} /></TouchableOpacity><Text style={[styles.headerTitle, { color: theme.textPrimary }]}>Quản lý ngân sách</Text></View>
         <TouchableOpacity style={styles.monthBadge}>
           <Text style={styles.monthBadgeText}>Tháng 11/2026</Text>
           <MaterialIcons name="keyboard-arrow-down" size={18} color={Colors.primary} />
@@ -265,7 +252,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Colors.textPrimary,
   },
-  monthBadge: {
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: Spacing.sm }, backBtn: { width: 40, height: 40, borderRadius: BorderRadius.md, justifyContent: 'center', alignItems: 'center', borderWidth: 1 }, monthBadge: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: Colors.primaryLight,

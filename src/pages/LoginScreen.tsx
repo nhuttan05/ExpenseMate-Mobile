@@ -16,7 +16,7 @@ import { AuthApi, getAuthErrorMessage } from '../api/authApi';
 import { useAppDispatch } from '../redux/store';
 import { setCurrentUser } from '../redux/slices/authSlice';
 import { mockUser, mockUser2, mockAdminUser } from '../data/mockData';
-import { switchActiveAccountDatabase } from '../services/database';
+import { switchActiveAccountDatabase, getAccountProfileOverride } from '../services/database';
 import { loadTransactions } from '../redux/slices/expenseSlice';
 import { loadBudgets } from '../redux/slices/budgetSlice';
 import { loadWalletsAndJars } from '../redux/slices/walletSlice';
@@ -58,7 +58,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 
   const performIsolatedLogin = async (userProfile: UserProfile) => {
     await switchActiveAccountDatabase(userProfile.id);
-    dispatch(setCurrentUser(userProfile));
+    const savedOverride = await getAccountProfileOverride(userProfile.id);
+    dispatch(setCurrentUser({ ...userProfile, ...savedOverride }));
     dispatch(loadTransactions());
     dispatch(loadBudgets());
     dispatch(loadWalletsAndJars());

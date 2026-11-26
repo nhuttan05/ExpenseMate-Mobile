@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { pool, query } from '../db';
 import { ApiError } from '../errors';
 import { requireAuth } from '../middleware/auth.middleware';
+import { createUserNotification } from '../sync';
 
 const router = Router();
 router.use(requireAuth);
@@ -116,6 +117,66 @@ router.patch('/:id', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.patch('/:id/balance', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const parsed = z.object({
+      newBalance: z.coerce.number().finite(),
+      note: z.string().trim().max(500).optional(),
+      recordAdjustment: z.boolean().default(true),
+    }).safeParse(req.body);
+    if (!parsed.success) throw validationError(parsed);
+
+    await client.query('BEGIN');
+    const current = await client.query<any>(
+      'SELECT id, name, balance FROM wallets WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE',
+      [req.user!.id, req.params.id]
+    );
+    if (!current.rows[0]) throw new ApiError(404, 'WALLET_NOT_FOUND', 'Không tìm thấy ví.');
+
+    const oldBalance = Number(current.rows[0].balance);
+    const delta = parsed.data.newBalance - oldBalance;
+    const updated = await client.query<any>(
+      `UPDATE wallets SET balance=$1, updated_at=NOW()
+       WHERE user_id=$2 AND id=$3
+       RETURNING id, name, type, balance, currency, icon, color, background_color, account_number, credit_limit, is_excluded_from_total`,
+      [parsed.data.newBalance, req.user!.id, req.params.id]
+    );
+
+    if (parsed.data.recordAdjustment && delta !== 0) {
+      const txType = delta > 0 ? 'INCOME' : 'EXPENSE';
+      const title = parsed.data.note || `Điều chỉnh số dư ${current.rows[0].name}`;
+      await client.query(
+        `INSERT INTO transactions (user_id, client_id, title, type, amount, note, "date", payment_method, wallet_id)
+         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_DATE, $7, $8)`,
+        [
+          req.user!.id,
+          `adj_${crypto.randomUUID()}`,
+          title,
+          txType,
+          Math.abs(delta),
+          `Số dư cũ: ${oldBalance.toLocaleString('vi-VN')} đ → Mới: ${parsed.data.newBalance.toLocaleString('vi-VN')} đ`,
+          current.rows[0].name,
+          req.params.id,
+        ]
+      );
+    }
+
+    await client.query('COMMIT');
+    await createUserNotification(req.user!.id, {
+      title: `Cập nhật số dư ${current.rows[0].name}`,
+      message: `Số dư đã thay đổi từ ${oldBalance.toLocaleString('vi-VN')} đ thành ${parsed.data.newBalance.toLocaleString('vi-VN')} đ.`,
+      type: delta >= 0 ? 'INCOME' : 'INFO',
+    });
+    res.json({ data: serializeWallet(updated.rows[0]) });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    next(error);
+  } finally {
+    client.release();
+  }
+});
+
 router.delete('/:id', async (req, res, next) => {
   try {
     const result = await query('UPDATE wallets SET deleted_at=NOW(), updated_at=NOW() WHERE user_id=$1 AND id=$2 AND deleted_at IS NULL RETURNING id', [req.user!.id, req.params.id]);
@@ -181,6 +242,12 @@ router.post('/:id/transfer', async (req, res, next) => {
         parsed.data.note || (parsed.data.fee ? `Phí chuyển: ${parsed.data.fee}` : null), req.params.id, parsed.data.toWalletId]
     );
     await client.query('COMMIT');
+    const toWallet = wallets.rows.find((wallet) => wallet.id === parsed.data.toWalletId);
+    await createUserNotification(req.user!.id, {
+      title: 'Chuyển tiền giữa các ví thành công',
+      message: `Đã chuyển ${parsed.data.amount.toLocaleString('vi-VN')} đ từ ${from.name} sang ${toWallet?.name || 'ví đích'}.`,
+      type: 'INFO',
+    });
     const updated = await query(`${walletSelect} WHERE user_id=$1 AND id = ANY($2::varchar[]) AND deleted_at IS NULL ORDER BY balance DESC`, [req.user!.id, [req.params.id, parsed.data.toWalletId]]);
     res.json({ data: { wallets: updated.rows.map(serializeWallet) } });
   } catch (error) {

@@ -20,6 +20,7 @@ import { loadWalletsAndJars, updateAllJarsAsync } from '../redux/slices/walletSl
 import { updateCurrentUserProfile } from '../redux/slices/authSlice';
 import { loadRecurringAndDebts } from '../redux/slices/recurringSlice';
 import { loadSimulationData, recalculateHealth } from '../redux/slices/simulationSlice';
+import { loadNotifications } from '../redux/slices/notificationSlice';
 import { useResponsive } from '../hooks/useResponsive';
 import { ScreenContainer } from '../components/layout/ScreenContainer';
 import { AnimatedCard } from '../components/ui/AnimatedCard';
@@ -41,6 +42,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const { health } = useAppSelector((state) => state.simulation);
   const { recurringList, debtsList } = useAppSelector((state) => state.recurring);
   const { currentUser, isDarkMode } = useAppSelector((state) => state.auth);
+  const { items: notifications } = useAppSelector((state) => state.notification);
+  const unreadNotifCount = notifications.filter((n) => !n.isRead).length;
 
   const theme = isDarkMode ? DarkColors : Colors;
   const user = currentUser || mockUser;
@@ -51,6 +54,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
     dispatch(loadWalletsAndJars());
     dispatch(loadRecurringAndDebts());
     dispatch(loadSimulationData());
+    dispatch(loadNotifications());
   }, [dispatch]);
 
   // Tính tổng tài sản ròng (Net Worth = Tổng tiền mặt + Bank + MoMo + Tiết kiệm - Nợ tín dụng)
@@ -66,13 +70,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
     return `${now.getFullYear()}-${m}`;
   }, []);
 
-  const monthlyIncome = useMemo(
+  const txMonthlyIncome = useMemo(
     () =>
       transactions
         .filter((t) => t.type === 'INCOME' && t.date?.startsWith(currentMonthPrefix))
         .reduce((sum, t) => sum + t.amount, 0),
     [transactions, currentMonthPrefix]
   );
+
+  const monthlyIncome =
+    txMonthlyIncome > 0
+      ? Math.max(txMonthlyIncome, currentUser?.monthlyIncome || 0)
+      : currentUser?.monthlyIncome || 0;
 
   const monthlyExpense = useMemo(
     () =>
@@ -110,24 +119,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
 
   // TÍNH TOÁN REALTIME CHO 6 HŨ TÀI CHÍNH (Đồng bộ trực tiếp theo các giao dịch thực tế)
   const realtimeJars = useMemo(() => {
+    const inferJar = (catId?: string): string => {
+      if (catId === 'cat_cafe' || catId === 'cat_shopping' || catId === 'cat_entertainment') return 'PLAY';
+      if (catId === 'cat_education') return 'EDU';
+      if (catId === 'cat_investment') return 'FFA';
+      if (catId === 'cat_give') return 'GIVE';
+      return 'NEC';
+    };
     return jars.map((jar) => {
-      // Tổng chi tiêu EXPENSE thực tế thuộc về hũ này từ các giao dịch
       const txSpent = transactions
-        .filter(
-          (t) =>
-            t.type === 'EXPENSE' &&
-            (t.jarCode === jar.code || t.category?.jarCode === jar.code)
-        )
+        .filter((t) => {
+          if (t.type !== 'EXPENSE') return false;
+          const txJar = t.jarCode || t.category?.jarCode || inferJar(t.category?.id);
+          return txJar === jar.code;
+        })
         .reduce((sum, t) => sum + t.amount, 0);
-
       const effectiveSpent = txSpent > 0 ? txSpent : jar.spentAmount;
-
+      const effectiveAllocated =
+        jar.allocatedAmount > 0
+          ? jar.allocatedAmount
+          : Math.round((monthlyIncome * jar.percentage) / 100);
       return {
         ...jar,
+        allocatedAmount: effectiveAllocated,
         spentAmount: effectiveSpent,
       };
     });
-  }, [jars, transactions]);
+  }, [jars, transactions, monthlyIncome]);
 
   const pendingDebtsCount = debtsList.filter((d) => d.status === 'PENDING').length;
   const activeRecurringCount = recurringList.filter((r) => r.status === 'ACTIVE').length;
@@ -294,7 +312,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             activeOpacity={0.75}
           >
             <MaterialIcons name="notifications-none" size={22} color={Colors.textPrimary} />
-            <View style={styles.unreadDot} />
+            {unreadNotifCount > 0 && (
+              <View style={styles.unreadBadge}>
+                <Text style={styles.unreadBadgeText}>
+                  {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                </Text>
+              </View>
+            )}
           </TouchableOpacity>
         </View>
       </View>
@@ -737,6 +761,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
           {realtimeJars.map((jar) => {
             const spentPercent = jar.allocatedAmount > 0
               ? Math.min(100, Math.round((jar.spentAmount / jar.allocatedAmount) * 100))
+              : jar.spentAmount > 0
+              ? 100
               : 0;
             const isWarning = spentPercent >= 80;
             const jarVietnameseTitle = getJarName(jar.code);
@@ -1134,15 +1160,9 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
     ...Shadows.card,
   },
-  unreadDot: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: Colors.expense,
-  },
+  unreadDot: { position: 'absolute', top: 10, right: 10, width: 8, height: 8, borderRadius: 4, backgroundColor: Colors.expense },
+  unreadBadge: { position: 'absolute', top: 4, right: 4, minWidth: 18, height: 18, paddingHorizontal: 4, borderRadius: 9, backgroundColor: Colors.expense, justifyContent: 'center', alignItems: 'center', borderWidth: 1.5, borderColor: '#FFFFFF' },
+  unreadBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
 
   // HERO CARD
   heroCard: {

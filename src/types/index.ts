@@ -113,9 +113,21 @@ export interface FinancialChallenge {
   targetDays: number;
   currentDays: number;
   potentialSavings: number;
+  dailySavingsAmount?: number;
   icon: string;
   status: 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
   badgeName: string;
+  lastCheckInDate?: string;
+  checkedInToday?: boolean;
+}
+
+export interface NotificationItem {
+  id: string;
+  type: 'WARNING' | 'INCOME' | 'REMINDER' | 'AI' | 'INFO';
+  title: string;
+  message: string;
+  createdAt: string;
+  isRead: boolean;
 }
 
 export interface Budget {
@@ -146,6 +158,13 @@ export interface UserProfile {
   transactionsCount: number;
   walletsCount: number;
   isDarkMode?: boolean;
+  phoneNumber?: string;
+  currencyUnit?: 'VND' | 'USD';
+  hideBalanceDefault?: boolean;
+  budgetAlertThreshold?: number;
+  reminderEnabled?: boolean;
+  reminderTime?: string;
+  cycleStartDay?: number;
 }
 
 export interface SystemAuditLog {

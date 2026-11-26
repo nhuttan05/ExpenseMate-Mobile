@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { query } from '../db';
 import { ApiError } from '../errors';
 import { requireAuth } from '../middleware/auth.middleware';
+import { createUserNotification } from '../sync';
 
 const router = Router();
 router.use(requireAuth);
@@ -164,18 +165,31 @@ const ensureChallenges = async (userId: string) => {
     );
   }
 };
-const serializeChallenge = (row: any) => ({
-  id: row.id,
-  title: row.title,
-  description: row.description,
-  targetDays: row.target_days,
-  currentDays: row.current_days,
-  potentialSavings: Number(row.potential_savings),
-  icon: row.icon,
-  status: row.status,
-  badgeName: row.badge_name,
-});
-const challengeSelect = 'SELECT id, title, description, target_days, current_days, potential_savings, icon, status, badge_name FROM challenges';
+const serializeChallenge = (row: any) => {
+  const lastCheckInDate =
+    row.last_check_in_date instanceof Date
+      ? row.last_check_in_date.toISOString().slice(0, 10)
+      : row.last_check_in_date || undefined;
+  const today = new Date().toISOString().slice(0, 10);
+  const targetDays = Math.max(1, Number(row.target_days || 1));
+  const potentialSavings = Number(row.potential_savings || 0);
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    targetDays,
+    currentDays: Number(row.current_days || 0),
+    potentialSavings,
+    dailySavingsAmount: Math.round(potentialSavings / targetDays),
+    icon: row.icon,
+    status: row.status,
+    badgeName: row.badge_name,
+    lastCheckInDate,
+    checkedInToday: lastCheckInDate === today,
+  };
+};
+const challengeSelect =
+  'SELECT id, title, description, target_days, current_days, potential_savings, icon, status, badge_name, last_check_in_date FROM challenges';
 const challengeRouter = Router();
 challengeRouter.use(requireAuth);
 challengeRouter.get('/', async (req, res, next) => {
@@ -185,17 +199,65 @@ challengeRouter.get('/', async (req, res, next) => {
     res.json({ data: result.rows.map(serializeChallenge) });
   } catch (error) { next(error); }
 });
+challengeRouter.post('/', async (req, res, next) => {
+  try {
+    const parsed = z.object({
+      id: z.string().trim().max(120).optional(),
+      title: z.string().trim().min(1).max(200),
+      description: z.string().trim().max(500).default('Thử thách kỷ luật tài chính cá nhân.'),
+      targetDays: z.coerce.number().int().positive().max(3650),
+      potentialSavings: z.coerce.number().positive(),
+      icon: z.string().trim().max(80).default('emoji-events'),
+      badgeName: z.string().trim().max(120).optional(),
+    }).safeParse(req.body);
+    if (!parsed.success) throw validationError(parsed);
+    const d = parsed.data;
+    const id = d.id || `ch_${crypto.randomUUID()}`;
+    const result = await query(
+      `INSERT INTO challenges (user_id, id, title, description, target_days, current_days, potential_savings, icon, status, badge_name)
+       VALUES ($1, $2, $3, $4, $5, 0, $6, $7, 'NOT_STARTED', $8)
+       RETURNING id, title, description, target_days, current_days, potential_savings, icon, status, badge_name, last_check_in_date`,
+      [req.user!.id, id, d.title, d.description || 'Mục tiêu tiết kiệm cá nhân', d.targetDays, d.potentialSavings, d.icon, d.badgeName || d.title]
+    );
+    res.status(201).json({ data: serializeChallenge(result.rows[0]) });
+  } catch (error: any) {
+    if (error?.code === '23505') return next(new ApiError(409, 'CHALLENGE_EXISTS', 'Thử thách này đã tồn tại.'));
+    next(error);
+  }
+});
 challengeRouter.post('/:id/check-in', async (req, res, next) => {
   try {
     await ensureChallenges(req.user!.id);
-    const result = await query(
-      `UPDATE challenges SET current_days=LEAST(target_days, current_days+1),
-       status=CASE WHEN current_days+1 >= target_days THEN 'COMPLETED' ELSE 'IN_PROGRESS' END, updated_at=NOW()
-       WHERE user_id=$1 AND id=$2 RETURNING id, title, description, target_days, current_days, potential_savings, icon, status, badge_name`,
+    const existing = await query<any>(
+      `${challengeSelect} WHERE user_id=$1 AND id=$2`,
       [req.user!.id, req.params.id]
     );
-    if (!result.rows[0]) throw new ApiError(404, 'CHALLENGE_NOT_FOUND', 'Không tìm thấy thử thách.');
-    res.json({ data: serializeChallenge(result.rows[0]) });
+    if (!existing.rows[0]) throw new ApiError(404, 'CHALLENGE_NOT_FOUND', 'Không tìm thấy thử thách.');
+
+    const current = serializeChallenge(existing.rows[0]);
+    if (current.checkedInToday) {
+      throw new ApiError(
+        409,
+        'ALREADY_CHECKED_IN_TODAY',
+        'Hôm nay bạn đã điểm danh thử thách này rồi. Hãy quay lại vào ngày mai!'
+      );
+    }
+
+    const result = await query(
+      `UPDATE challenges SET current_days=LEAST(target_days, current_days+1),
+       last_check_in_date=CURRENT_DATE,
+       status=CASE WHEN current_days+1 >= target_days THEN 'COMPLETED' ELSE 'IN_PROGRESS' END, updated_at=NOW()
+       WHERE user_id=$1 AND id=$2
+       RETURNING id, title, description, target_days, current_days, potential_savings, icon, status, badge_name, last_check_in_date`,
+      [req.user!.id, req.params.id]
+    );
+    const updated = serializeChallenge(result.rows[0]);
+    await createUserNotification(req.user!.id, {
+      title: `Điểm danh thử thách "${updated.title}"`,
+      message: `Bạn đã hoàn thành ngày ${updated.currentDays}/${updated.targetDays}, tiết kiệm thêm ${updated.dailySavingsAmount.toLocaleString('vi-VN')} đ hôm nay!`,
+      type: 'INCOME',
+    });
+    res.json({ data: updated });
   } catch (error) { next(error); }
 });
 

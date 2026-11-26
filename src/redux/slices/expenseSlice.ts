@@ -1,8 +1,9 @@
 import { createSlice, createAsyncThunk, PayloadAction } from '@reduxjs/toolkit';
-import { Transaction } from '../../types';
-import { fetchAllTransactions, insertTransaction, updateTransaction } from '../../services/database';
+import { Transaction, Wallet } from '../../types';
+import { fetchAllTransactions, fetchAllWallets, insertTransaction, updateTransaction } from '../../services/database';
 import { mockUser } from '../../data/mockData';
 import { ApiService } from '../../services/apiService';
+import { fetchRemoteTransactions } from '../../api/expenseApi';
 import { getApiAccessToken } from '../../api/client';
 
 interface ExpenseState {
@@ -28,12 +29,54 @@ const initialState: ExpenseState = {
 };
 
 export const loadTransactions = createAsyncThunk('expense/loadTransactions', async () => {
-  return await fetchAllTransactions();
+  const localTxs = await fetchAllTransactions();
+  if (!getApiAccessToken()) return localTxs;
+
+  try {
+    const remoteTxs = await fetchRemoteTransactions();
+    if (remoteTxs.length === 0 && localTxs.length > 0) {
+      try {
+        await ApiService.syncLocalToCloud(localTxs);
+      } catch {
+        /* ignore offline */
+      }
+      return localTxs;
+    }
+
+    const remoteIds = new Set(remoteTxs.map((t) => t.id));
+    return [...remoteTxs, ...localTxs.filter((lt) => !remoteIds.has(lt.id))];
+  } catch {
+    return localTxs;
+  }
 });
 
 export const addTransactionAsync = createAsyncThunk(
   'expense/addTransaction',
-  async (txData: Omit<Transaction, 'id'>) => {
+  async (txData: Omit<Transaction, 'id'>, { getState }) => {
+    if (txData.walletId && txData.type === 'EXPENSE') {
+      const state = getState() as { wallet?: { wallets?: Wallet[] } };
+      const currentWallets = state.wallet?.wallets?.length
+        ? state.wallet.wallets
+        : await fetchAllWallets();
+      const targetWallet = currentWallets.find((w) => w.id === txData.walletId);
+      if (targetWallet) {
+        if (targetWallet.type !== 'CREDIT' && targetWallet.balance < txData.amount) {
+          throw new Error(
+            `Ví "${targetWallet.name}" chỉ còn ${targetWallet.balance.toLocaleString('vi-VN')} đ, không đủ để chi ${txData.amount.toLocaleString('vi-VN')} đ.`
+          );
+        }
+        if (
+          targetWallet.type === 'CREDIT' &&
+          targetWallet.creditLimit &&
+          Math.abs(targetWallet.balance) + txData.amount > targetWallet.creditLimit
+        ) {
+          throw new Error(
+            `Thẻ "${targetWallet.name}" vượt quá hạn mức tín dụng ${targetWallet.creditLimit.toLocaleString('vi-VN')} đ.`
+          );
+        }
+      }
+    }
+
     const newTx: Transaction = {
       ...txData,
       id: `tx_${Date.now()}`,

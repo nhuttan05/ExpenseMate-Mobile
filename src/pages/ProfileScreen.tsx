@@ -14,17 +14,21 @@ import {
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as LocalAuthentication from 'expo-local-authentication';
 import { Colors, DarkColors, Spacing, BorderRadius, Shadows } from '../constants/theme';
 import { useAppDispatch, useAppSelector } from '../redux/store';
 import { ApiService } from '../services/apiService';
 import { ScreenContainer } from '../components/layout/ScreenContainer';
 import { mockUser as initialUser } from '../data/mockData';
 import { AuthApi } from '../api/authApi';
+import { FinanceApi } from '../api/financeApi';
+import { getApiAccessToken } from '../api/client';
+import { clearLocalNotifications, loadNotifications } from '../redux/slices/notificationSlice';
 import {
   resetDatabaseToDefaults,
-  exportAllDataSnapshot,
-  restoreDataSnapshot,
-  DatabaseSnapshot,
+  getAccountSecuritySettings,
+  saveAccountSecuritySettings,
+  saveAccountProfileOverride,
 } from '../services/database';
 import {
   logout,
@@ -75,7 +79,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     role: currentUser?.role || 'USER',
     monthlyIncome: currentUser?.monthlyIncome || 35000000,
     monthlyExpense: currentUser?.monthlyExpense || 18200000,
-  });
+});
 
   useEffect(() => {
     if (!currentUser) return;
@@ -95,10 +99,28 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
   }, [currentUser]);
 
   // Security & App Settings
-  const [biometricsEnabled, setBiometricsEnabled] = useState(true);
+  const [biometricsEnabled, setBiometricsEnabled] = useState(false);
+  const [pinLockEnabled, setPinLockEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [userPin, setUserPin] = useState('1234');
+
+  useEffect(() => {
+    const uid = currentUser?.id || initialUser.id;
+    getAccountSecuritySettings(uid).then((sec) => {
+      setUserPin(sec.pinCode || '1234');
+      setPinLockEnabled(Boolean(sec.pinLockEnabled));
+      setBiometricsEnabled(Boolean(sec.biometricEnabled));
+    });
+  }, [currentUser?.id]);
   const [selectedCurrency, setSelectedCurrency] = useState<'VND' | 'USD' | 'EUR' | 'JPY'>('VND');
+  const [hideBalanceDefault, setHideBalanceDefault] = useState(Boolean(currentUser?.hideBalanceDefault));
+  const [reminderEnabled, setReminderEnabled] = useState(currentUser?.reminderEnabled ?? true);
+  const [reminderTime, setReminderTime] = useState(currentUser?.reminderTime || '21:00');
+  const [cycleStartDay, setCycleStartDay] = useState(currentUser?.cycleStartDay || 1);
+  const [budgetAlertThreshold] = useState(currentUser?.budgetAlertThreshold || 80);
+  const [feedbackModalVisible, setFeedbackModalVisible] = useState(false);
+  const [feedbackText, setFeedbackText] = useState('');
+  const isAdminRole = currentUser?.role === 'ADMIN';
 
   // Async States
   const [isSyncing, setIsSyncing] = useState(false);
@@ -121,14 +143,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     latency: 0,
     dbStatus: 'Chưa kiểm tra',
     message: '',
-  });
+});
 
   // Modal Visibilities
   const [editProfileVisible, setEditProfileVisible] = useState(false);
   const [securityModalVisible, setSecurityModalVisible] = useState(false);
   const [currencyModalVisible, setCurrencyModalVisible] = useState(false);
   const [exportModalVisible, setExportModalVisible] = useState(false);
-  const [backupModalVisible, setBackupModalVisible] = useState(false);
   const [serverModalVisible, setServerModalVisible] = useState(false);
   const [faqModalVisible, setFaqModalVisible] = useState(false);
   const [resetModalVisible, setResetModalVisible] = useState(false);
@@ -151,13 +172,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
 
   // Currency Converter State
   const [converterAmount, setConverterAmount] = useState('1000000');
-  const [rates, setRates] = useState<Record<string, number>>({ USD: 25450, EUR: 27100, JPY: 168 });
+  const [rates, setRates] = useState<Record<string, number>>({ USD: 25450, EUR: 27100, JPY: 168});
   const [ratesLoading, setRatesLoading] = useState(false);
 
-  // Backup & Restore Snapshot State
-  const [savedSnapshot, setSavedSnapshot] = useState<DatabaseSnapshot | null>(null);
-
-  // FAQ Expanded index
+    // FAQ Expanded index
   const [expandedFaqIndex, setExpandedFaqIndex] = useState<number | null>(0);
 
   // ==========================================
@@ -232,7 +250,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         aspect: [1, 1],
         quality: 0.85,
         base64: true,
-      });
+});
 
       if (!result.canceled && result.assets && result.assets.length > 0) {
         const asset = result.assets[0];
@@ -259,8 +277,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
       return;
     }
 
-    const incomeNum = parseFloat(editIncome) || user.monthlyIncome;
-    const expenseNum = parseFloat(editExpense) || user.monthlyExpense;
+    const incomeNum = Math.max(0, Number(String(editIncome).replace(/[^0-9]/g, '')) || 0);
+    const expenseNum = Math.max(0, Number(String(editExpense).replace(/[^0-9]/g, '')) || 0);
 
     const updatedProfile = {
       name: editName.trim(),
@@ -273,6 +291,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
 
     // Cập nhật Redux store (đồng bộ sang toàn bộ app)
     dispatch(updateCurrentUserProfile(updatedProfile));
+    void saveAccountProfileOverride(currentUser?.id || initialUser.id, updatedProfile);
 
     setUser((prev) => ({
       ...prev,
@@ -308,11 +327,18 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           setPinStatusMessage('Nhập lại mã PIN mới để xác nhận');
         } else if (pinStep === 'CONFIRM_NEW') {
           if (nextPin === newPinCandidate) {
+            const uid = currentUser?.id || initialUser.id;
             setUserPin(nextPin);
+            setPinLockEnabled(true);
+            saveAccountSecuritySettings(uid, {
+              pinCode: nextPin,
+              pinLockEnabled: true,
+              biometricEnabled: biometricsEnabled,
+            });
             setPinInput('');
             setPinStep('ENTER_OLD');
             setSecurityModalVisible(false);
-            showToast('✅ Đổi mã PIN bảo mật thành công!');
+            showToast('✅ Đã lưu mã PIN mới & bật khóa ứng dụng!');
           } else {
             setPinInput('');
             setPinStep('ENTER_NEW');
@@ -351,7 +377,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
       const cleanNote = (tx.note || '').replace(/,/g, ' ');
       const jarTitle = tx.jarCode ? getJarName(tx.jarCode) : 'Khong';
       return `${tx.id},${tx.date},${cleanTitle},${tx.amount},${tx.type},${tx.category?.name || ''},${tx.paymentMethod || ''},${jarTitle},${cleanNote}`;
-    });
+});
     return header + rows.join('\n');
   };
 
@@ -365,28 +391,62 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     }
   };
 
-  // 5. Sao lưu & Phục hồi JSON
-  const handleCreateBackup = async () => {
-    const snapshot = await exportAllDataSnapshot();
-    setSavedSnapshot(snapshot);
-    showToast(`💾 Đã sao lưu an toàn ${snapshot.transactions.length} giao dịch!`);
-  };
-
-  const handleRestoreBackup = async () => {
-    if (!savedSnapshot) {
-      showToast('⚠️ Chưa có bản sao lưu nào để khôi phục.');
+  // 5. Bật/Tắt Sinh trắc học FaceID / Vân tay thật
+  const handleToggleBiometrics = async (nextVal: boolean) => {
+    const uid = currentUser?.id || initialUser.id;
+    if (!nextVal) {
+      setBiometricsEnabled(false);
+      await saveAccountSecuritySettings(uid, {
+        pinCode: userPin,
+        pinLockEnabled,
+        biometricEnabled: false,
+      });
+      showToast('Đã tắt xác thực FaceID / Vân tay.');
       return;
     }
-    const success = await restoreDataSnapshot(savedSnapshot);
-    if (success) {
-      dispatch(loadTransactions());
-      dispatch(loadWalletsAndJars());
-      dispatch(loadBudgets());
-      setBackupModalVisible(false);
-      showToast('✅ Đã khôi phục dữ liệu từ bản sao lưu thành công!');
-    } else {
-      showToast('❌ Khôi phục dữ liệu thất bại.');
+
+    if (Platform.OS === 'web') {
+      showToast('⚠️ FaceID / Vân tay chỉ khả dụng trên điện thoại Android hoặc iOS.');
+      return;
     }
+
+    try {
+      const hasHardware = await LocalAuthentication.hasHardwareAsync();
+      const enrolled = await LocalAuthentication.isEnrolledAsync();
+      if (!hasHardware || !enrolled) {
+        showToast('⚠️ Thiết bị chưa cài đặt FaceID hoặc Vân tay.');
+        return;
+      }
+      const authRes = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Xác thực FaceID / Vân tay để bật bảo mật',
+        cancelLabel: 'Hủy',
+      });
+      if (authRes.success) {
+        setBiometricsEnabled(true);
+        setPinLockEnabled(true);
+        await saveAccountSecuritySettings(uid, {
+          pinCode: userPin,
+          pinLockEnabled: true,
+          biometricEnabled: true,
+        });
+        showToast('✅ Đã kích hoạt mở khóa FaceID / Vân tay!');
+      } else {
+        showToast('❌ Xác thực sinh trắc học bị hủy.');
+      }
+    } catch {
+      showToast('❌ Không thể khởi chạy cảm biến sinh trắc học.');
+    }
+  };
+
+  const handleTogglePinLock = async (nextVal: boolean) => {
+    const uid = currentUser?.id || initialUser.id;
+    setPinLockEnabled(nextVal);
+    await saveAccountSecuritySettings(uid, {
+      pinCode: userPin,
+      pinLockEnabled: nextVal,
+      biometricEnabled: biometricsEnabled,
+    });
+    showToast(nextVal ? '🔒 Đã bật khóa ứng dụng bằng mã PIN.' : '🔓 Đã tắt khóa ứng dụng bằng mã PIN.');
   };
 
   // 6. Kiểm tra máy chủ Backend
@@ -404,7 +464,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         message: isHealthy
           ? 'Máy chủ Backend Node.js & Database Postgres hoạt động hoàn hảo.'
           : 'Không thể kết nối tới Backend trên localhost:3000.',
-      });
+});
     } catch {
       setServerStatus({
         tested: true,
@@ -412,7 +472,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
         latency: 0,
         dbStatus: 'Mất kết nối',
         message: 'Lỗi mạng: Vui lòng kiểm tra Docker container expensemate-backend.',
-      });
+});
     }
   };
 
@@ -435,17 +495,27 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
 
   // 8. Đặt lại dữ liệu gốc (Factory Reset)
   const handleConfirmReset = async () => {
-    const success = await resetDatabaseToDefaults();
-    if (success) {
-      dispatch(loadTransactions());
-      dispatch(loadBudgets());
-      dispatch(loadWalletsAndJars());
-      dispatch(loadRecurringAndDebts());
-      dispatch(loadSimulationData());
-      setResetModalVisible(false);
-      showToast('✅ Đã khôi phục dữ liệu ban đầu thành công!');
-    } else {
-      showToast('❌ Không thể đặt lại dữ liệu.');
+    try {
+      if (getApiAccessToken()) {
+        await FinanceApi.resetAccountData();
+      }
+      const success = await resetDatabaseToDefaults();
+      if (success) {
+        dispatch(updateCurrentUserProfile({ monthlyIncome: 0, monthlyExpense: 0, totalBalance: 0 }));
+        dispatch(clearLocalNotifications());
+        dispatch(loadTransactions());
+        dispatch(loadBudgets());
+        dispatch(loadWalletsAndJars());
+        dispatch(loadRecurringAndDebts());
+        dispatch(loadSimulationData());
+        dispatch(loadNotifications());
+        setResetModalVisible(false);
+        showToast('✅ Đã đặt lại toàn bộ ví, giao dịch về 0 đ thành công!');
+      } else {
+        showToast('❌ Không thể đặt lại dữ liệu.');
+      }
+    } catch {
+      showToast('❌ Lỗi khi đặt lại dữ liệu trên máy chủ.');
     }
   };
 
@@ -454,7 +524,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
     setLogoutModalVisible(false);
     dispatch(logout());
     await AuthApi.logout();
-    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    navigation.reset({ index: 0, routes: [{ name: 'Login' }]});
   };
 
   const numAmount = parseFloat(converterAmount) || 0;
@@ -598,228 +668,375 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           </View>
         )}
 
-        {/* SETTINGS GROUP 1: HỆ THỐNG & KẾT NỐI */}
-        <View style={styles.groupWrapper}>
-          <Text style={[styles.groupTitle, { color: theme.textMuted }]}>HỆ THỐNG & ĐỒNG BỘ DỮ LIỆU</Text>
-          <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            {/* Server Health Status */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
-              onPress={() => {
-                setServerModalVisible(true);
-                handleTestServerHealth();
-              }}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#EEF2FF' }]}>
-                <MaterialIcons name="dns" size={20} color={theme.primary} />
+        {/* SETTINGS GROUP 1: VAI TRÒ USER (4 NHÓM CHỨC NĂNG CHUẨN) HOẶC ADMIN */}
+        {isAdminRole ? (
+          <View style={styles.groupWrapper}>
+            <Text style={[styles.groupTitle, { color: theme.textMuted }]}>HẠ TẦNG & BẢO MẬT QUẢN TRỊ</Text>
+            <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+              <TouchableOpacity
+                style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                onPress={() => {
+                  setServerModalVisible(true);
+                  handleTestServerHealth();
+                }}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.iconBox, { backgroundColor: '#EEF2FF' }]}>
+                  <MaterialIcons name="dns" size={20} color={theme.primary} />
+                </View>
+                <View style={styles.menuContent}>
+                  <Text style={[styles.menuText, { color: theme.textPrimary }]}>Trạng thái Máy chủ & Database</Text>
+                  <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Kiểm tra Docker Container & Postgres 5433</Text>
+                </View>
+                <View style={styles.statusDotRow}>
+                  <View style={[styles.liveDot, { backgroundColor: theme.income }]} />
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </View>
+              </TouchableOpacity>
+              <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
+                <View style={[styles.iconBox, { backgroundColor: isDarkMode ? '#334155' : '#F1F5F9' }]}>
+                  <MaterialIcons name="dark-mode" size={20} color={isDarkMode ? '#38BDF8' : theme.textPrimary} />
+                </View>
+                <View style={styles.menuContent}>
+                  <Text style={[styles.menuText, { color: theme.textPrimary }]}>Chế độ Sáng / Tối (Dark OLED)</Text>
+                  <Text style={[styles.menuSubText, { color: theme.textMuted }]}>
+                    {isDarkMode ? 'Đang bật nền đen sâu OLED' : 'Đang dùng giao diện sáng Porcelain'}
+                  </Text>
+                </View>
+                <Switch value={isDarkMode} onValueChange={() => { dispatch(toggleDarkMode()); }} trackColor={{ false: Colors.border, true: theme.primary }} />
               </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Trạng thái Máy chủ & Database</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Kiểm tra Docker Container & Postgres 5433</Text>
-              </View>
-              <View style={styles.statusDotRow}>
-                <View style={[styles.liveDot, { backgroundColor: theme.income }]} />
+              <TouchableOpacity
+                style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
+                onPress={() => setFeedbackModalVisible(true)}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.iconBox, { backgroundColor: '#F3F4F6' }]}>
+                  <MaterialIcons name="info-outline" size={20} color={theme.textPrimary} />
+                </View>
+                <View style={styles.menuContent}>
+                  <Text style={[styles.menuText, { color: theme.textPrimary }]}>Thông tin phiên bản & Nhật ký hệ thống</Text>
+                  <Text style={[styles.menuSubText, { color: theme.textMuted }]}>ExpenseMate Admin Console v2.6.0</Text>
+                </View>
                 <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-              </View>
-            </TouchableOpacity>
-
-            {/* Cloud Sync */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
-              onPress={handleSyncCloud}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#ECFDF5' }]}>
-                <MaterialIcons name="cloud-sync" size={20} color={theme.secondary} />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Đồng bộ tức thì lên Cloud</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>{transactions.length} giao dịch trong SQLite nội bộ</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
-
-            {/* Exchange Rates */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
-              onPress={handleOpenCurrencyModal}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
-                <MaterialIcons name="currency-exchange" size={20} color="#D97706" />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Tiền tệ & Tỷ giá hối đoái</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Đang dùng {selectedCurrency} • Quy đổi ngoại tệ thông minh</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* SETTINGS GROUP 2: BẢO MẬT & GIAO DIỆN ĐEN TRẮNG */}
-        <View style={styles.groupWrapper}>
-          <Text style={[styles.groupTitle, { color: theme.textMuted }]}>BẢO MẬT & GIAO DIỆN ĐEN TRẮNG</Text>
-          <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            {/* Dark Mode Switch (Chế độ Đen Trắng hiển thị sống động) */}
-            <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
-              <View style={[styles.iconBox, { backgroundColor: isDarkMode ? '#334155' : '#F1F5F9' }]}>
-                <MaterialIcons
-                  name="dark-mode"
-                  size={20}
-                  color={isDarkMode ? '#38BDF8' : theme.textPrimary}
-                />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>
-                  Chế độ Đen Trắng / Dark OLED
-                </Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>
-                  {isDarkMode ? 'Đang bật nền đen sâu OLED bảo vệ mắt' : 'Đang dùng giao diện sáng Porcelain'}
-                </Text>
-              </View>
-              <Switch
-                value={isDarkMode}
-                onValueChange={() => {
-                  dispatch(toggleDarkMode());
-                }}
-                trackColor={{ false: Colors.border, true: theme.primary }}
-              />
-            </View>
-
-            {/* Biometrics */}
-            <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
-              <View style={[styles.iconBox, { backgroundColor: '#F0FDF4' }]}>
-                <MaterialIcons name="fingerprint" size={20} color={theme.primary} />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Xác thực FaceID / Vân tay</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Bảo mật mở khoá tức thì khi vào app</Text>
-              </View>
-              <Switch
-                value={biometricsEnabled}
-                onValueChange={(val) => {
-                  setBiometricsEnabled(val);
-                  showToast(val ? 'Đã kích hoạt FaceID/Vân tay.' : 'Đã tắt sinh trắc học.');
-                }}
-                trackColor={{ false: Colors.border, true: theme.primary }}
-              />
-            </View>
-
-            {/* Change PIN */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
-              onPress={() => {
-                setPinStep('ENTER_OLD');
-                setPinInput('');
-                setPinStatusMessage('Nhập mã PIN hiện tại (Mặc định: 1234)');
-                setSecurityModalVisible(true);
-              }}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#F3E8FF' }]}>
-                <MaterialIcons name="pin" size={20} color="#7C3AED" />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Mã PIN bảo mật (4 chữ số)</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Đang thiết lập: •••• (Chạm để đổi mã)</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
-
-            {/* Notifications */}
-            <View style={[styles.menuItem, { borderBottomColor: 'transparent' }]}>
-              <View style={[styles.iconBox, { backgroundColor: '#FFE4E6' }]}>
-                <MaterialIcons name="notifications-active" size={20} color="#BE123C" />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Cảnh báo chi tiêu thông minh</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Thông báo khi hũ chi tiêu vượt 80%</Text>
-              </View>
-              <Switch
-                value={notificationsEnabled}
-                onValueChange={setNotificationsEnabled}
-                trackColor={{ false: Colors.border, true: theme.primary }}
-              />
+              </TouchableOpacity>
             </View>
           </View>
-        </View>
+        ) : (
+          <>
+            {/* 1. HỒ SƠ CÁ NHÂN & TÙY CHỈNH HIỂN THỊ */}
+            <View style={styles.groupWrapper}>
+              <Text style={[styles.groupTitle, { color: theme.textMuted }]}>1. HỒ SƠ CÁ NHÂN & TÙY CHỈNH HIỂN THỊ</Text>
+              <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
 
-        {/* SETTINGS GROUP 3: SAO LƯU & TRÍCH XUẤT */}
-        <View style={styles.groupWrapper}>
-          <Text style={[styles.groupTitle, { color: theme.textMuted }]}>SAO LƯU & XUẤT DỮ LIỆU</Text>
-          <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            {/* Export CSV */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
-              onPress={() => setExportModalVisible(true)}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#E0F2FE' }]}>
-                <MaterialIcons name="file-download" size={20} color="#0284C7" />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Xuất báo cáo giao dịch (CSV / Excel)</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Bảng tính hoàn chỉnh gồm ngày, loại, hũ chi tiêu</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={handleOpenCurrencyModal}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#FEF3C7' }]}>
+                    <MaterialIcons name="currency-exchange" size={20} color="#D97706" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Đơn vị tiền tệ & Định dạng số</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Đang dùng {selectedCurrency} • Quy đổi VND / USD</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
 
-            {/* Backup & Restore JSON */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
-              onPress={() => setBackupModalVisible(true)}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#FEF9C3' }]}>
-                <MaterialIcons name="settings-backup-restore" size={20} color="#CA8A04" />
+                <View style={[styles.menuItem, { borderBottomColor: 'transparent' }]}>
+                  <View style={[styles.iconBox, { backgroundColor: '#F1F5F9' }]}>
+                    <MaterialIcons name="visibility-off" size={20} color={theme.textPrimary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Ẩn số dư mặc định khi mở app</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Bảo vệ quyền riêng tư số dư nơi công cộng</Text>
+                  </View>
+                  <Switch
+                    value={hideBalanceDefault}
+                    onValueChange={(val) => {
+                      setHideBalanceDefault(val);
+                      dispatch(updateCurrentUserProfile({ hideBalanceDefault: val }));
+                      showToast(val ? 'Đã bật ẩn số dư mặc định.' : 'Đã tắt ẩn số dư mặc định.');
+                    }}
+                    trackColor={{ false: Colors.border, true: theme.primary }}
+                  />
+                </View>
               </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Sao lưu & Khôi phục (JSON Snapshot)</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Lưu bản sao an toàn & khôi phục toàn bộ bảng</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
+            </View>
 
-            {/* FAQ & Guide */}
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
-              onPress={() => setFaqModalVisible(true)}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#F3F4F6' }]}>
-                <MaterialIcons name="help-outline" size={20} color={theme.textPrimary} />
-              </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.textPrimary }]}>Trung tâm trợ giúp & Hướng dẫn 6 Hũ</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Chi tiết quy tắc T. Harv Eker, What-If Simulator</Text>
-              </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
-            </TouchableOpacity>
-          </View>
-        </View>
+            {/* 2. QUẢN LÝ VÍ ẢO & DANH MỤC CHI TIÊU */}
+            <View style={styles.groupWrapper}>
+              <Text style={[styles.groupTitle, { color: theme.textMuted }]}>2. QUẢN LÝ VÍ ẢO & DANH MỤC CHI TIÊU</Text>
+              <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => navigation.navigate('Wallets')}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#ECFDF5' }]}>
+                    <MaterialIcons name="account-balance-wallet" size={20} color={theme.secondary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Quản lý Ví con / Nguồn tiền ảo</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>{wallets.length} ví ảo đang hoạt động • Nạp/sửa số dư</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
 
-        {/* SETTINGS GROUP 4: NGUY HIỂM & ĐẶT LẠI */}
-        <View style={styles.groupWrapper}>
-          <Text style={[styles.groupTitle, { color: theme.textMuted }]}>NÂNG CAO & HỆ THỐNG</Text>
-          <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-            <TouchableOpacity
-              style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
-              onPress={() => setResetModalVisible(true)}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.iconBox, { backgroundColor: '#FEE2E2' }]}>
-                <MaterialIcons name="restart-alt" size={20} color={theme.error} />
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => navigation.navigate('Categories')}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#FFF7ED' }]}>
+                    <MaterialIcons name="category" size={20} color="#EA580C" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Tùy chỉnh Danh mục Thu / Chi</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Thêm mới, đổi icon và màu sắc nhóm chi tiêu</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => navigation.navigate('Budget')}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#FFE4E6' }]}>
+                    <MaterialIcons name="pie-chart" size={20} color="#BE123C" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Thiết lập Ngân sách & Cảnh báo ({budgetAlertThreshold}%)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Hạn mức chi tiêu & cảnh báo chạm ngưỡng</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
+                  onPress={() => navigation.navigate('Recurring')}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#EEF2FF' }]}>
+                    <MaterialIcons name="autorenew" size={20} color={theme.primary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Quản lý Giao dịch định kỳ</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Tiền trọ, tiền mạng, lương cố định hàng tháng</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
               </View>
-              <View style={styles.menuContent}>
-                <Text style={[styles.menuText, { color: theme.error }]}>Khôi phục dữ liệu ban đầu (Factory Reset)</Text>
-                <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Làm mới toàn bộ SQLite về bộ dữ liệu chuẩn mẫu</Text>
+            </View>
+
+            {/* 3. BẢO MẬT & DỮ LIỆU */}
+            <View style={styles.groupWrapper}>
+              <Text style={[styles.groupTitle, { color: theme.textMuted }]}>3. BẢO MẬT & DỮ LIỆU</Text>
+              <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
+                  <View style={[styles.iconBox, { backgroundColor: '#F0FDF4' }]}>
+                    <MaterialIcons name="fingerprint" size={20} color={theme.primary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Mở khóa Sinh trắc học (Vân tay / FaceID)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Bảo vệ truy cập ví ảo trên thiết bị</Text>
+                  </View>
+                  <Switch
+                    value={biometricsEnabled}
+                    onValueChange={handleToggleBiometrics}
+                    trackColor={{ false: Colors.border, true: theme.primary }}
+                  />
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => {
+                    setPinStep('ENTER_OLD');
+                    setPinInput('');
+                    setPinStatusMessage('Nhập mã PIN hiện tại (Mặc định: 1234)');
+                    setSecurityModalVisible(true);
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#F3E8FF' }]}>
+                    <MaterialIcons name="pin" size={20} color="#7C3AED" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Khóa ứng dụng bằng Mã PIN (4-6 số)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>{pinLockEnabled ? 'Đang BẬT khóa khi mở app • Chạm để đổi PIN' : 'Đang TẮT • Chạm để đổi mã PIN'}</Text>
+                  </View>
+                  <Switch value={pinLockEnabled} onValueChange={handleTogglePinLock} trackColor={{ false: Colors.border, true: theme.primary }} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={handleSyncCloud}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#ECFDF5' }]}>
+                    <MaterialIcons name="cloud-sync" size={20} color={theme.secondary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Sao lưu & Đồng bộ đám mây</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>{transactions.length} giao dịch • Đồng bộ tức thì</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => setExportModalVisible(true)}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#E0F2FE' }]}>
+                    <MaterialIcons name="file-download" size={20} color="#0284C7" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Xuất báo cáo dữ liệu (Excel / CSV)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Xuất lịch sử thu chi theo bảng tính</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
+                  onPress={() => setResetModalVisible(true)}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#FEE2E2' }]}>
+                    <MaterialIcons name="restart-alt" size={20} color={theme.error} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.error }]}>Đặt lại dữ liệu (Reset)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Xóa giao dịch hiện tại để làm lại từ đầu</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.error} />
+                </TouchableOpacity>
               </View>
-              <MaterialIcons name="chevron-right" size={20} color={theme.error} />
-            </TouchableOpacity>
-          </View>
-        </View>
+            </View>
+
+            {/* 4. CÀI ĐẶT HỆ THỐNG & TRẢI NGHIỆM */}
+            <View style={styles.groupWrapper}>
+              <Text style={[styles.groupTitle, { color: theme.textMuted }]}>4. CÀI ĐẶT HỆ THỐNG & TRẢI NGHIỆM</Text>
+              <View style={[styles.menuCard, Shadows.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+                <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
+                  <View style={[styles.iconBox, { backgroundColor: '#FFE4E6' }]}>
+                    <MaterialIcons name="notifications-active" size={20} color="#BE123C" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Nhắc nhở ghi chép ({reminderTime})</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Nhắc nhập chi tiêu mỗi ngày (Chạm giờ để đổi)</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+                      {['20:00', '21:00', '22:00'].map((t) => (
+                        <TouchableOpacity
+                          key={t}
+                          onPress={() => {
+                            setReminderTime(t);
+                            dispatch(updateCurrentUserProfile({ reminderTime: t }));
+                            showToast(`Đã đặt giờ nhắc nhở: ${t} hằng ngày.`);
+                          }}
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            borderRadius: 999,
+                            backgroundColor: reminderTime === t ? Colors.primary : theme.surfaceContainerLow,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: reminderTime === t ? '#FFF' : theme.textSecondary }}>{t}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                  <Switch
+                    value={reminderEnabled}
+                    onValueChange={(val) => {
+                      setReminderEnabled(val);
+                      setNotificationsEnabled(val);
+                      dispatch(updateCurrentUserProfile({ reminderEnabled: val }));
+                      showToast(val ? `Đã bật nhắc nhở lúc ${reminderTime}.` : 'Đã tắt nhắc nhở ghi chép.');
+                    }}
+                    trackColor={{ false: Colors.border, true: theme.primary }}
+                  />
+                </View>
+
+                <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
+                  <View style={[styles.iconBox, { backgroundColor: isDarkMode ? '#334155' : '#F1F5F9' }]}>
+                    <MaterialIcons name="dark-mode" size={20} color={isDarkMode ? '#38BDF8' : theme.textPrimary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Giao diện Sáng / Tối (Dark OLED)</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>
+                      {isDarkMode ? 'Đang bật nền tối bảo vệ mắt' : 'Đang dùng giao diện sáng Porcelain'}
+                    </Text>
+                  </View>
+                  <Switch value={isDarkMode} onValueChange={() => { dispatch(toggleDarkMode()); }} trackColor={{ false: Colors.border, true: theme.primary }} />
+                </View>
+
+                <View style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}>
+                  <View style={[styles.iconBox, { backgroundColor: '#E0F2FE' }]}>
+                    <MaterialIcons name="calendar-today" size={20} color="#0284C7" />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Ngày bắt đầu tháng tài chính: Ngày {cycleStartDay}</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Tính chu kỳ theo ngày nhận lương</Text>
+                    <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
+                      {[1, 5, 10, 15].map((d) => (
+                        <TouchableOpacity
+                          key={d}
+                          onPress={() => {
+                            setCycleStartDay(d);
+                            dispatch(updateCurrentUserProfile({ cycleStartDay: d }));
+                            showToast(`Đã chọn chu kỳ tài chính từ ngày ${d} hàng tháng.`);
+                          }}
+                          style={{
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            borderRadius: 999,
+                            backgroundColor: cycleStartDay === d ? Colors.primary : theme.surfaceContainerLow,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: cycleStartDay === d ? '#FFF' : theme.textSecondary }}>Mùng {d}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: theme.borderSubtle }]}
+                  onPress={() => setFaqModalVisible(true)}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#F3F4F6' }]}>
+                    <MaterialIcons name="help-outline" size={20} color={theme.textPrimary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Hướng dẫn 6 Hũ & Trung tâm trợ giúp</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Quy tắc T. Harv Eker & What-If Simulator</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.menuItem, { borderBottomColor: 'transparent' }]}
+                  onPress={() => setFeedbackModalVisible(true)}
+                  activeOpacity={0.7}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: '#EEF2FF' }]}>
+                    <MaterialIcons name="feedback" size={20} color={theme.primary} />
+                  </View>
+                  <View style={styles.menuContent}>
+                    <Text style={[styles.menuText, { color: theme.textPrimary }]}>Phản hồi & Giới thiệu ứng dụng</Text>
+                    <Text style={[styles.menuSubText, { color: theme.textMuted }]}>Gửi góp ý báo lỗi • Phiên bản v2.6.0</Text>
+                  </View>
+                  <MaterialIcons name="chevron-right" size={20} color={theme.textMuted} />
+                </TouchableOpacity>
+              </View>
+            </View>
+          </>
+        )}
+        {/* END ROLE-BASED PROFILE & SETTINGS */}
 
         {/* NÚT ĐĂNG XUẤT (BẬT MODAL XÁC NHẬN CHẠY 100% TRÊN WEB & MOBILE) */}
         <TouchableOpacity
@@ -1264,57 +1481,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
       </Modal>
 
       {/* ============================================================ */}
-      {/* 6. MODAL SAO LƯU & KHÔI PHỤC JSON */}
-      {/* ============================================================ */}
-      <Modal visible={backupModalVisible} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { backgroundColor: theme.surface }]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Sao Lưu & Khôi Phục JSON</Text>
-              <TouchableOpacity onPress={() => setBackupModalVisible(false)}>
-                <MaterialIcons name="close" size={24} color={theme.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView showsVerticalScrollIndicator={false}>
-              <View style={[styles.backupCard, { backgroundColor: theme.surfaceContainerLow }]}>
-                <MaterialIcons name="cloud-upload" size={28} color={theme.primary} />
-                <View style={{ flex: 1, marginLeft: 12 }}>
-                  <Text style={[styles.backupCardTitle, { color: theme.textPrimary }]}>Tạo bản sao lưu toàn diện</Text>
-                  <Text style={[styles.backupCardSub, { color: theme.textMuted }]}>
-                    Lưu trữ dữ liệu ví và giao dịch của {user.name} vào 1 snapshot.
-                  </Text>
-                </View>
-              </View>
-
-              <TouchableOpacity
-                style={[styles.createBackupBtn, { backgroundColor: theme.primary }]}
-                onPress={handleCreateBackup}
-                activeOpacity={0.85}
-              >
-                <MaterialIcons name="add-to-photos" size={18} color="#FFF" />
-                <Text style={styles.createBackupBtnText}>Tạo Bản Sao Lưu Mới</Text>
-              </TouchableOpacity>
-
-              {savedSnapshot && (
-                <View style={styles.snapshotInfoBox}>
-                  <Text style={styles.snapshotTitle}>Bản sao lưu gần nhất:</Text>
-                  <Text style={styles.snapshotDetail}>• Ngày tạo: {new Date(savedSnapshot.exportedAt).toLocaleString('vi-VN')}</Text>
-                  <Text style={styles.snapshotDetail}>• Giao dịch: {savedSnapshot.transactions.length}</Text>
-                  <Text style={styles.snapshotDetail}>• Số ví: {savedSnapshot.wallets.length}</Text>
-
-                  <TouchableOpacity style={styles.restoreBtn} onPress={handleRestoreBackup} activeOpacity={0.85}>
-                    <MaterialIcons name="restore" size={18} color="#FFF" />
-                    <Text style={styles.restoreBtnText}>Khôi Phục Bản Này</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
-
-      {/* ============================================================ */}
       {/* 7. MODAL KIỂM TRA MÁY CHỦ & BACKEND */}
       {/* ============================================================ */}
       <Modal visible={serverModalVisible} animationType="slide" transparent>
@@ -1435,9 +1601,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               <MaterialIcons name="warning" size={32} color={Colors.error} />
             </View>
 
-            <Text style={[styles.dangerTitle, { color: theme.textPrimary }]}>Khôi phục dữ liệu gốc?</Text>
+            <Text style={[styles.dangerTitle, { color: theme.textPrimary }]}>Đặt lại dữ liệu về 0 đ?</Text>
             <Text style={[styles.dangerMessage, { color: theme.textSecondary }]}>
-              Thao tác này sẽ xóa sạch các giao dịch hiện tại của tài khoản và nạp lại toàn bộ dữ liệu mẫu ban đầu.
+              Thao tác này sẽ xóa toàn bộ giao dịch, ngân sách, công nợ và đưa số dư ví về 0 đ (trạng thái mặc định ban đầu).
             </Text>
 
             <View style={styles.dangerActionsRow}>
@@ -1453,6 +1619,53 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                 onPress={handleConfirmReset}
               >
                 <Text style={styles.dangerConfirmBtnText}>Xác Nhận Đặt Lại</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ============================================================ */}
+      {/* 11. MODAL PHẢN HỒI & GIỚI THIỆU */}
+      {/* ============================================================ */}
+      <Modal visible={feedbackModalVisible} animationType="slide" transparent>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalSheet, { backgroundColor: theme.surface }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: theme.border }]}>
+              <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Phản Hồi & Giới Thiệu</Text>
+              <TouchableOpacity onPress={() => setFeedbackModalVisible(false)}>
+                <MaterialIcons name="close" size={24} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+            <View style={{ gap: 12, paddingTop: 10 }}>
+              <View style={{ padding: 12, borderRadius: 12, backgroundColor: theme.surfaceContainerLow }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: theme.textPrimary }}>ExpenseMate Pro v2.6.0</Text>
+                <Text style={{ fontSize: 12, color: theme.textSecondary, marginTop: 4 }}>
+                  Hệ thống Quản lý Tài chính Cá nhân 6 Hũ • Ví Ảo Đa Tầng • Đồng bộ Realtime Multi-device.
+                </Text>
+              </View>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: theme.textSecondary }}>Gửi góp ý / Báo lỗi cho nhóm phát triển</Text>
+              <TextInput
+                style={{ minHeight: 90, borderRadius: 12, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surfaceContainerLow, padding: 12, color: theme.textPrimary, textAlignVertical: 'top' }}
+                multiline
+                value={feedbackText}
+                onChangeText={setFeedbackText}
+                placeholder="Nhập nội dung góp ý hoặc mô tả lỗi bạn gặp phải..."
+                placeholderTextColor={theme.textMuted}
+              />
+              <TouchableOpacity
+                style={styles.primaryModalBtn}
+                onPress={() => {
+                  if (!feedbackText.trim()) {
+                    showToast('Vui lòng nhập nội dung góp ý trước khi gửi.');
+                    return;
+                  }
+                  setFeedbackText('');
+                  setFeedbackModalVisible(false);
+                  showToast('Cảm ơn bạn! Góp ý đã được ghi nhận.');
+                }}
+              >
+                <Text style={styles.primaryModalBtnText}>Gửi Phản Hồi</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -2212,4 +2425,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#FFF',
   },
+  primaryModalBtn: { height: 48, borderRadius: BorderRadius.lg, backgroundColor: Colors.primary, justifyContent: 'center', alignItems: 'center' },
+  primaryModalBtnText: { fontSize: 15, fontWeight: '800', color: Colors.textWhite },
 });

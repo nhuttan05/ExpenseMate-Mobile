@@ -91,7 +91,48 @@ export const FinanceApi = {
     return unwrap(await apiClient.get<ApiResponse<FinancialChallenge[]>>('/challenges'));
   },
 
+  async createChallenge(payload: {
+    id?: string;
+    title: string;
+    description: string;
+    targetDays: number;
+    potentialSavings: number;
+    icon?: string;
+    badgeName?: string;
+  }): Promise<FinancialChallenge> {
+    return unwrap(await apiClient.post<ApiResponse<FinancialChallenge>>('/challenges', payload));
+  },
+
   async checkInChallenge(id: string): Promise<FinancialChallenge> {
     return unwrap(await apiClient.post<ApiResponse<FinancialChallenge>>(`/challenges/${id}/check-in`));
+  },
+
+  async setWalletBalance(
+    walletId: string,
+    payload: { newBalance: number; note?: string; recordAdjustment?: boolean }
+  ): Promise<Wallet> {
+    return unwrap(await apiClient.patch<ApiResponse<Wallet>>(`/wallets/${walletId}/balance`, payload));
+  },
+
+  async getSyncState(): Promise<{ syncVersion: number; serverTime: string }> {
+    return unwrap(await apiClient.get<ApiResponse<{ syncVersion: number; serverTime: string }>>('/sync/state'));
+  },
+
+  async listNotifications(): Promise<
+    Array<{ id: string; title: string; message: string; type: string; createdAt: string; isRead: boolean }>
+  > {
+    return unwrap(await apiClient.get<ApiResponse<any[]>>('/notifications'));
+  },
+
+  async markNotificationRead(id: string): Promise<void> {
+    await apiClient.patch(`/notifications/${id}/read`);
+  },
+
+  async markAllNotificationsRead(): Promise<void> {
+    await apiClient.post('/notifications/read-all');
+  },
+
+  async resetAccountData(): Promise<void> {
+    await apiClient.post('/sync/reset');
   },
 };

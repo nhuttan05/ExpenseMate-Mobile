@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { ApiError } from '../errors';
-import { query } from '../db';
+import { pool, query } from '../db';
 import { requireAuth } from '../middleware/auth.middleware';
+import { createUserNotification } from '../sync';
 
 const router = Router();
 router.use(requireAuth);
@@ -18,6 +19,7 @@ const transactionSchema = z.object({
   paymentMethod: z.string().trim().max(80).default('CASH'),
   walletId: z.string().trim().max(120).nullable().optional(),
   targetWalletId: z.string().trim().max(120).nullable().optional(),
+  jarCode: z.string().trim().max(20).nullable().optional(),
   attachments: z.array(z.string().max(1000)).max(20).default([]),
   clientId: z.string().trim().max(120).nullable().optional(),
 });
@@ -34,7 +36,7 @@ const dateOnly = (value: string): string => {
 
 const transactionSelect = `
   SELECT t.id, t.client_id, t.title, t.type, t.amount, t.category_id, t.note,
-         t."date", t.payment_method, t.wallet_id, t.target_wallet_id, t.attachments,
+         t."date", t.payment_method, t.wallet_id, t.target_wallet_id, t.jar_code, t.attachments,
          t.created_at, t.updated_at,
          c.name AS category_name, c.icon AS category_icon, c.color AS category_color,
          c.background_color AS category_background_color, c.type AS category_type
@@ -62,6 +64,7 @@ const serialize = (row: any) => ({
   paymentMethod: row.payment_method,
   walletId: row.wallet_id || undefined,
   targetWalletId: row.target_wallet_id || undefined,
+  jarCode: row.jar_code || undefined,
   attachments: row.attachments || [],
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -108,34 +111,72 @@ router.get('/', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+const applyWalletDeltaForTx = async (
+  client: { query: typeof query },
+  userId: string,
+  tx: { type: 'INCOME' | 'EXPENSE' | 'TRANSFER'; amount: number; walletId?: string | null; targetWalletId?: string | null }
+) => {
+  if (tx.walletId) {
+    const delta = tx.type === 'INCOME' ? tx.amount : -tx.amount;
+    await client.query(
+      'UPDATE wallets SET balance = balance + $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 AND deleted_at IS NULL',
+      [delta, userId, tx.walletId]
+    );
+  }
+  if (tx.type === 'TRANSFER' && tx.targetWalletId) {
+    await client.query(
+      'UPDATE wallets SET balance = balance + $1, updated_at = NOW() WHERE user_id = $2 AND id = $3 AND deleted_at IS NULL',
+      [tx.amount, userId, tx.targetWalletId]
+    );
+  }
+};
+
 router.post('/', async (req, res, next) => {
+  const client = await pool.connect();
   try {
     const parsed = transactionSchema.safeParse(req.body);
     if (!parsed.success) throw validationError(parsed);
     const data = { ...parsed.data, categoryId: parsed.data.categoryId || (parsed.data.type === 'TRANSFER' ? 'cat_transfer' : null) };
     const date = dateOnly(data.date);
     await assertCategory(req.user!.id, data.categoryId, data.type);
-    const inserted = await query(
+
+    await client.query('BEGIN');
+    const inserted = await client.query(
       `INSERT INTO transactions
-        (user_id, client_id, title, type, amount, category_id, note, "date", payment_method, wallet_id, target_wallet_id, attachments)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        (user_id, client_id, title, type, amount, category_id, note, "date", payment_method, wallet_id, target_wallet_id, jar_code, attachments)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING id`,
       [req.user!.id, data.clientId || null, data.title, data.type, data.amount, data.categoryId || null, data.note || null,
-        date, data.paymentMethod, data.walletId || null, data.targetWalletId || null, JSON.stringify(data.attachments)]
+        date, data.paymentMethod, data.walletId || null, data.targetWalletId || null, data.jarCode || null, JSON.stringify(data.attachments)]
     );
+    await applyWalletDeltaForTx(client as any, req.user!.id, data);
+    await client.query('COMMIT');
+
     const row = await query(`${transactionSelect} WHERE t.id = $1 AND t.user_id = $2`, [inserted.rows[0].id, req.user!.id]);
-    res.status(201).json({ data: serialize(row.rows[0]) });
+    const serialized = serialize(row.rows[0]);
+    const amountLabel = Number(serialized.amount).toLocaleString('vi-VN');
+    await createUserNotification(req.user!.id, {
+      title: serialized.type === 'INCOME' ? `Nhận khoản thu: ${serialized.title}` : `Ghi nhận chi tiêu: ${serialized.title}`,
+      message: `${serialized.type === 'INCOME' ? '+' : '-'}${amountLabel} đ (${serialized.category?.name || 'Giao dịch'})`,
+      type: serialized.type === 'INCOME' ? 'INCOME' : 'INFO',
+    });
+    res.status(201).json({ data: serialized });
   } catch (error: any) {
+    await client.query('ROLLBACK').catch(() => {});
     if (error?.code === '23505') return next(new ApiError(409, 'CLIENT_ID_ALREADY_EXISTS', 'Giao dịch đã được đồng bộ trước đó.'));
     next(error);
+  } finally {
+    client.release();
   }
 });
 
 export const syncTransactionsHandler = async (req: import('express').Request, res: import('express').Response, next: import('express').NextFunction) => {
+  const client = await pool.connect();
   try {
     const items = z.array(z.record(z.string(), z.unknown())).max(500).safeParse(req.body?.transactions);
     if (!items.success) throw new ApiError(400, 'VALIDATION_ERROR', 'transactions phải là một mảng tối đa 500 phần tử.');
     let count = 0;
+    await client.query('BEGIN');
     for (const item of items.data) {
       const category = item.category && typeof item.category === 'object' ? item.category as Record<string, unknown> : undefined;
       const parsed = transactionSchema.safeParse({
@@ -146,22 +187,38 @@ export const syncTransactionsHandler = async (req: import('express').Request, re
       if (!parsed.success) throw validationError(parsed);
       const data = parsed.data;
       await assertCategory(req.user!.id, data.categoryId, data.type);
-      await query(
+
+      const existing = data.clientId
+        ? await client.query('SELECT id FROM transactions WHERE user_id=$1 AND client_id=$2', [req.user!.id, data.clientId])
+        : { rows: [] };
+      const isNewTx = existing.rows.length === 0;
+
+      await client.query(
         `INSERT INTO transactions
-          (user_id, client_id, title, type, amount, category_id, note, "date", payment_method, wallet_id, target_wallet_id, attachments)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          (user_id, client_id, title, type, amount, category_id, note, "date", payment_method, wallet_id, target_wallet_id, jar_code, attachments)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (user_id, client_id) WHERE client_id IS NOT NULL DO UPDATE SET
            title = EXCLUDED.title, type = EXCLUDED.type, amount = EXCLUDED.amount, category_id = EXCLUDED.category_id,
            note = EXCLUDED.note, "date" = EXCLUDED."date", payment_method = EXCLUDED.payment_method,
-           wallet_id = EXCLUDED.wallet_id, target_wallet_id = EXCLUDED.target_wallet_id,
+           wallet_id = EXCLUDED.wallet_id, target_wallet_id = EXCLUDED.target_wallet_id, jar_code = EXCLUDED.jar_code,
            attachments = EXCLUDED.attachments, updated_at = NOW(), deleted_at = NULL`,
         [req.user!.id, data.clientId || null, data.title, data.type, data.amount, data.categoryId || null, data.note || null,
-          dateOnly(data.date), data.paymentMethod, data.walletId || null, data.targetWalletId || null, JSON.stringify(data.attachments)]
+          dateOnly(data.date), data.paymentMethod, data.walletId || null, data.targetWalletId || null, data.jarCode || null, JSON.stringify(data.attachments)]
       );
+
+      if (isNewTx && !String(data.clientId || '').startsWith('adj_') && !String(data.clientId || '').startsWith('transfer_')) {
+        await applyWalletDeltaForTx(client as any, req.user!.id, data);
+      }
       count += 1;
     }
+    await client.query('COMMIT');
     res.json({ success: true, count });
-  } catch (error) { next(error); }
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(error);
+  } finally {
+    client.release();
+  }
 };
 
 router.get('/:id', async (req, res, next) => {

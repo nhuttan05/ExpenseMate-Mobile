@@ -7,6 +7,7 @@ import walletReducer from './slices/walletSlice';
 import recurringReducer from './slices/recurringSlice';
 import simulationReducer from './slices/simulationSlice';
 import authReducer from './slices/authSlice';
+import notificationReducer from './slices/notificationSlice';
 
 export const store = configureStore({
   reducer: {
@@ -17,6 +18,7 @@ export const store = configureStore({
     wallet: walletReducer,
     recurring: recurringReducer,
     simulation: simulationReducer,
+    notification: notificationReducer,
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({

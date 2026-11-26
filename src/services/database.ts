@@ -216,9 +216,20 @@ const initializeDatabase = async (): Promise<void> => {
         potentialSavings REAL NOT NULL,
         icon TEXT NOT NULL,
         status TEXT NOT NULL,
-        badgeName TEXT NOT NULL
+        badgeName TEXT NOT NULL,
+        lastCheckInDate TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
       );
     `);
+
+    const challengeColumns = await db.getAllAsync<{ name: string }>('PRAGMA table_info(challenges)');
+    if (!challengeColumns.some((c) => c.name === 'lastCheckInDate')) {
+      await db.execAsync('ALTER TABLE challenges ADD COLUMN lastCheckInDate TEXT');
+    }
 
     // Migrate databases created by older app versions. CREATE TABLE IF NOT EXISTS
     // does not add columns to an existing SQLite table, so older installs need
@@ -974,54 +985,112 @@ export const insertScenario = async (sc: WhatIfScenario): Promise<void> => {
 };
 
 // ==================== CHALLENGES ====================
+const getTodayIso = () => new Date().toISOString().slice(0, 10);
+
+const enrichChallenge = (c: FinancialChallenge): FinancialChallenge => {
+  const today = getTodayIso();
+  const targetDays = Math.max(1, c.targetDays || 1);
+  return {
+    ...c,
+    dailySavingsAmount: Math.round(c.potentialSavings / targetDays),
+    checkedInToday: c.lastCheckInDate === today,
+  };
+};
+
 export const fetchAllChallenges = async (): Promise<FinancialChallenge[]> => {
   await initDatabase();
-  if (!db || Platform.OS === 'web') return [...memoryChallenges];
+  if (!db || Platform.OS === 'web') return memoryChallenges.map(enrichChallenge);
   try {
     const rows = await db.getAllAsync<any>('SELECT * FROM challenges ORDER BY targetDays ASC');
-    return rows.map((r) => ({
-      id: r.id,
-      title: r.title,
-      description: r.description,
-      targetDays: r.targetDays,
-      currentDays: r.currentDays,
-      potentialSavings: r.potentialSavings,
-      icon: r.icon,
-      status: r.status,
-      badgeName: r.badgeName,
-    }));
-  } catch (err) {
-    return [...memoryChallenges];
+    return rows.map((r) =>
+      enrichChallenge({
+        id: r.id,
+        title: r.title,
+        description: r.description,
+        targetDays: r.targetDays,
+        currentDays: r.currentDays,
+        potentialSavings: r.potentialSavings,
+        icon: r.icon,
+        status: r.status,
+        badgeName: r.badgeName,
+        lastCheckInDate: r.lastCheckInDate || undefined,
+      })
+    );
+  } catch {
+    return memoryChallenges.map(enrichChallenge);
   }
 };
 
-export const updateChallengeProgress = async (id: string): Promise<void> => {
+export const insertChallenge = async (ch: FinancialChallenge): Promise<void> => {
   await initDatabase();
-  memoryChallenges = memoryChallenges.map((c) => {
-    if (c.id !== id) return c;
-    const nextDays = Math.min(c.targetDays, c.currentDays + 1);
-    return {
-      ...c,
-      currentDays: nextDays,
-      status: nextDays >= c.targetDays ? 'COMPLETED' : 'IN_PROGRESS',
-    };
-  });
-
+  const enriched = enrichChallenge(ch);
+  memoryChallenges = [enriched, ...memoryChallenges];
   if (!db || Platform.OS === 'web') {
     saveWebStore();
     return;
   }
   try {
     await db.runAsync(
+      `INSERT INTO challenges (id, title, description, targetDays, currentDays, potentialSavings, icon, status, badgeName, lastCheckInDate)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        enriched.id,
+        enriched.title,
+        enriched.description,
+        enriched.targetDays,
+        enriched.currentDays,
+        enriched.potentialSavings,
+        enriched.icon,
+        enriched.status,
+        enriched.badgeName,
+        enriched.lastCheckInDate || null,
+      ]
+    );
+  } catch (err) {
+    console.error('Insert challenge failed:', err);
+  }
+};
+
+export const updateChallengeProgress = async (
+  id: string
+): Promise<{ alreadyCheckedInToday: boolean; challenge?: FinancialChallenge }> => {
+  await initDatabase();
+  const today = getTodayIso();
+  const current = memoryChallenges.find((c) => c.id === id);
+  if (current?.lastCheckInDate === today) {
+    return { alreadyCheckedInToday: true, challenge: enrichChallenge(current) };
+  }
+
+  let updatedChallenge: FinancialChallenge | undefined;
+  memoryChallenges = memoryChallenges.map((c) => {
+    if (c.id !== id) return c;
+    const nextDays = Math.min(c.targetDays, c.currentDays + 1);
+    updatedChallenge = enrichChallenge({
+      ...c,
+      currentDays: nextDays,
+      status: nextDays >= c.targetDays ? 'COMPLETED' : 'IN_PROGRESS',
+      lastCheckInDate: today,
+    });
+    return updatedChallenge;
+  });
+
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return { alreadyCheckedInToday: false, challenge: updatedChallenge };
+  }
+  try {
+    await db.runAsync(
       `UPDATE challenges
        SET currentDays = MIN(targetDays, currentDays + 1),
+           lastCheckInDate = ?,
            status = CASE WHEN currentDays + 1 >= targetDays THEN 'COMPLETED' ELSE 'IN_PROGRESS' END
        WHERE id = ?`,
-      [id]
+      [today, id]
     );
   } catch (err) {
     console.error('Update challenge failed:', err);
   }
+  return { alreadyCheckedInToday: false, challenge: updatedChallenge };
 };
 
 // ==================== BUDGETS ====================
@@ -1157,17 +1226,146 @@ export const restoreDataSnapshot = async (snapshot: DatabaseSnapshot): Promise<b
   }
 };
 
+export interface AccountSecuritySettings {
+  pinCode: string;
+  pinLockEnabled: boolean;
+  biometricEnabled: boolean;
+}
+
+const memorySecurityMap: Record<string, AccountSecuritySettings> = {};
+
+export const getAccountSecuritySettings = async (userId: string): Promise<AccountSecuritySettings> => {
+  const storageKey = `expensemate_sec_${userId}`;
+  const fallback: AccountSecuritySettings = memorySecurityMap[userId] || {
+    pinCode: '1234',
+    pinLockEnabled: false,
+    biometricEnabled: false,
+  };
+
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        memorySecurityMap[userId] = { ...fallback, ...parsed };
+        return memorySecurityMap[userId];
+      }
+    }
+  } catch {}
+
+  await initDatabase();
+  if (db && Platform.OS !== 'web') {
+    try {
+      const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM app_settings WHERE key = ?', [storageKey]);
+      if (row?.value) {
+        const parsed = JSON.parse(row.value);
+        memorySecurityMap[userId] = { ...fallback, ...parsed };
+        return memorySecurityMap[userId];
+      }
+    } catch {}
+  }
+
+  return fallback;
+};
+
+export const saveAccountSecuritySettings = async (
+  userId: string,
+  settings: AccountSecuritySettings
+): Promise<void> => {
+  const storageKey = `expensemate_sec_${userId}`;
+  memorySecurityMap[userId] = { ...settings };
+  const serialized = JSON.stringify(settings);
+
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(storageKey, serialized);
+    }
+  } catch {}
+
+  await initDatabase();
+  if (db && Platform.OS !== 'web') {
+    try {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+        [storageKey, serialized]
+      );
+    } catch {}
+  }
+};
+
+export const getAccountProfileOverride = async (userId: string): Promise<Record<string, any>> => {
+  const storageKey = `expensemate_profile_${userId}`;
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) return JSON.parse(raw);
+    }
+  } catch {}
+  await initDatabase();
+  if (db && Platform.OS !== 'web') {
+    try {
+      const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM app_settings WHERE key = ?', [storageKey]);
+      if (row?.value) return JSON.parse(row.value);
+    } catch {}
+  }
+  return {};
+};
+
+export const saveAccountProfileOverride = async (
+  userId: string,
+  patch: Record<string, any>
+): Promise<void> => {
+  const storageKey = `expensemate_profile_${userId}`;
+  const current = await getAccountProfileOverride(userId);
+  const merged = JSON.stringify({ ...current, ...patch });
+  try {
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(storageKey, merged);
+    }
+  } catch {}
+  await initDatabase();
+  if (db && Platform.OS !== 'web') {
+    try {
+      await db.runAsync('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', [storageKey, merged]);
+    } catch {}
+  }
+};
+
 export const resetDatabaseToDefaults = async (): Promise<boolean> => {
   await initDatabase();
   try {
-    memoryTransactions = initialTransactions.map((t) => ({ ...t }));
-    memoryBudgets = initialBudgets.map((b) => ({ ...b }));
-    memoryWallets = initialWallets.map((w) => ({ ...w }));
-    memoryJars = initialJars.map((j) => ({ ...j }));
-    memoryRecurring = initialRecurring.map((r) => ({ ...r }));
-    memoryDebts = initialDebts.map((d) => ({ ...d }));
-    memoryScenarios = initialScenarios.map((s) => ({ ...s }));
-    memoryChallenges = initialChallenges.map((c) => ({ ...c }));
+    const zeroJars: JarEnvelope[] = initialJars.map((j) => ({
+      ...j,
+      allocatedAmount: 0,
+      spentAmount: 0,
+    }));
+
+    const zeroChallenges: FinancialChallenge[] = initialChallenges.map((c) => ({
+      ...c,
+      currentDays: 0,
+      status: 'NOT_STARTED',
+      lastCheckInDate: undefined,
+      checkedInToday: false,
+    }));
+
+    memoryTransactions = [];
+    memoryBudgets = [];
+    memoryWallets = [];
+    memoryJars = zeroJars;
+    memoryRecurring = [];
+    memoryDebts = [];
+    memoryScenarios = [];
+    memoryChallenges = zeroChallenges;
+
+    if (accountStores[currentActiveUserId]) {
+      accountStores[currentActiveUserId] = {
+        ...accountStores[currentActiveUserId],
+        transactions: [],
+        budgets: [],
+        wallets: [],
+        jars: zeroJars,
+      };
+    }
 
     if (!db || Platform.OS === 'web') {
       saveWebStore();
@@ -1185,91 +1383,19 @@ export const resetDatabaseToDefaults = async (): Promise<boolean> => {
       DELETE FROM challenges;
     `);
 
-    // Re-seed Transactions
-    for (const tx of initialTransactions) {
-      await db.runAsync(
-        `INSERT INTO transactions (id, title, amount, type, categoryId, categoryName, categoryIcon, categoryColor, categoryBg, date, formattedTime, paymentMethod, walletId, jarCode, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          tx.id,
-          tx.title,
-          tx.amount,
-          tx.type,
-          tx.category.id,
-          tx.category.name,
-          tx.category.icon,
-          tx.category.color,
-          tx.category.backgroundColor,
-          tx.date,
-          tx.formattedTime || null,
-          tx.paymentMethod,
-          tx.walletId || null,
-          tx.jarCode || null,
-          tx.note || null,
-        ]
-      );
-    }
-
-    // Re-seed Budgets
-    for (const b of initialBudgets) {
-      await db.runAsync(
-        `INSERT INTO budgets (id, categoryId, categoryName, allocatedAmount, spentAmount, month, color)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [b.id, b.categoryId, b.categoryName, b.allocatedAmount, b.spentAmount, b.month, b.color]
-      );
-    }
-
-    // Re-seed Wallets
-    for (const w of initialWallets) {
-      await db.runAsync(
-        `INSERT INTO wallets (id, name, type, balance, currency, icon, color, backgroundColor, accountNumber, creditLimit, isExcludedFromTotal)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [w.id, w.name, w.type, w.balance, w.currency, w.icon, w.color, w.backgroundColor, w.accountNumber || null, w.creditLimit || null, w.isExcludedFromTotal ? 1 : 0]
-      );
-    }
-
-    // Re-seed Jars
-    for (const j of initialJars) {
+    for (const j of zeroJars) {
       await db.runAsync(
         `INSERT INTO jars (id, code, name, vietnameseName, percentage, allocatedAmount, spentAmount, color, icon, description)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [j.id, j.code, j.name, j.vietnameseName, j.percentage, j.allocatedAmount, j.spentAmount, j.color, j.icon, j.description]
+        [j.id, j.code, j.name, j.vietnameseName, j.percentage, 0, 0, j.color, j.icon, j.description]
       );
     }
 
-    // Re-seed Recurring
-    for (const r of initialRecurring) {
+    for (const c of zeroChallenges) {
       await db.runAsync(
-        `INSERT INTO recurring_transactions (id, title, amount, type, categoryId, walletId, frequency, dayOfMonth, status, nextDueDate, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [r.id, r.title, r.amount, r.type, r.categoryId, r.walletId, r.frequency, r.dayOfMonth, r.status, r.nextDueDate, r.note || null]
-      );
-    }
-
-    // Re-seed Debts
-    for (const d of initialDebts) {
-      await db.runAsync(
-        `INSERT INTO debts_loans (id, personName, amount, type, dueDate, status, note, createdAt, phoneNumber)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [d.id, d.personName, d.amount, d.type, d.dueDate, d.status, d.note || null, d.createdAt, d.phoneNumber || null]
-      );
-    }
-
-    // Re-seed Scenarios
-    for (const s of initialScenarios) {
-      await db.runAsync(
-        `INSERT INTO whatif_scenarios (id, title, targetAmount, monthlyPayment, durationMonths, category, impactAssessment, recommendation, feasibilityScore, safeToBuy)
+        `INSERT INTO challenges (id, title, description, targetDays, currentDays, potentialSavings, icon, status, badgeName, lastCheckInDate)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [s.id, s.title, s.targetAmount, s.monthlyPayment || null, s.durationMonths || null, s.category, s.impactAssessment, s.recommendation, s.feasibilityScore, s.safeToBuy ? 1 : 0]
-      );
-    }
-
-    // Re-seed Challenges
-    for (const c of initialChallenges) {
-      await db.runAsync(
-        `INSERT INTO challenges (id, title, description, targetDays, currentDays, potentialSavings, icon, status, badgeName)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [c.id, c.title, c.description, c.targetDays, c.currentDays, c.potentialSavings, c.icon, c.status, c.badgeName]
+        [c.id, c.title, c.description, c.targetDays, 0, c.potentialSavings, c.icon, 'NOT_STARTED', c.badgeName, null]
       );
     }
 
