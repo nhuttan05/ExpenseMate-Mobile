@@ -74,15 +74,20 @@ const resolveDefaultApiUrl = (): string => {
   return `http://${fallbackHost}:${API_PORT}${API_PREFIX}`;
 };
 
-export const getApiBaseUrl = (): string =>
-  (configuredApiUrl || resolveDefaultApiUrl()).replace(/\/+$/, '');
+export const getApiBaseUrl = (): string => {
+  if (configuredApiUrl) {
+    const trimmed = configuredApiUrl.replace(/\/+$/, '');
+    return trimmed.endsWith(API_PREFIX) ? trimmed : `${trimmed}${API_PREFIX}`;
+  }
+  return resolveDefaultApiUrl().replace(/\/+$/, '');
+};
 
 // Base Axios instance
 // Axios exposes `create` through its default instance in the React Native bundle.
 // eslint-disable-next-line import/no-named-as-default-member
 export const apiClient = axios.create({
   baseURL: getApiBaseUrl(),
-  timeout: 10000,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json',
