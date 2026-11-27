@@ -15,9 +15,10 @@ import { Colors, DarkColors, Spacing, BorderRadius, Shadows } from '../constants
 import { formatCurrency, getJarName, getJarShortName } from '../utils/formatters';
 import { useAppDispatch, useAppSelector } from '../redux/store';
 import { toggleBalanceVisibility, loadTransactions } from '../redux/slices/expenseSlice';
-import { loadBudgets } from '../redux/slices/budgetSlice';
+import { loadBudgets, upsertBudgetAsync } from '../redux/slices/budgetSlice';
 import { loadWalletsAndJars, updateAllJarsAsync } from '../redux/slices/walletSlice';
 import { updateCurrentUserProfile } from '../redux/slices/authSlice';
+import { saveAccountProfileOverride } from '../services/database';
 import { loadRecurringAndDebts } from '../redux/slices/recurringSlice';
 import { loadSimulationData, recalculateHealth } from '../redux/slices/simulationSlice';
 import { loadNotifications } from '../redux/slices/notificationSlice';
@@ -39,6 +40,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
 
   const { transactions, isBalanceVisible } = useAppSelector((state) => state.expense);
   const { wallets, jars } = useAppSelector((state) => state.wallet);
+  const { budgets } = useAppSelector((state) => state.budget);
   const { health } = useAppSelector((state) => state.simulation);
   const { recurringList, debtsList } = useAppSelector((state) => state.recurring);
   const { currentUser, isDarkMode } = useAppSelector((state) => state.auth);
@@ -178,11 +180,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   const [tempJars, setTempJars] = useState<JarEnvelope[]>([]);
   const [jarConfigTab, setJarConfigTab] = useState<'PERCENT' | 'AMOUNT'>('PERCENT');
   const [saveSuccessNotice, setSaveSuccessNotice] = useState<string | null>(null);
+  const [saveErrorNotice, setSaveErrorNotice] = useState<string | null>(null);
+  const [tempCatBudgets, setTempCatBudgets] = useState<Record<string, string>>({});
+
+  const totalAvailableInWallets = wallets
+    .filter((w) => w.type !== 'CREDIT' && !w.isExcludedFromTotal)
+    .reduce((sum, w) => sum + Math.max(0, w.balance), 0);
 
   const handleOpenJarSettings = () => {
     setJarModalIncome(monthlyIncome.toString());
     setTempJars(jars.map((j) => ({ ...j })));
-    setSaveSuccessNotice(null);
+    const nextCatMap: Record<string, string> = {};
+    budgets.forEach((b) => {
+      nextCatMap[b.id] = String(Math.round(b.allocatedAmount || 0));
+    });
+    setTempCatBudgets(nextCatMap);
+    setSaveSuccessNotice(null); setSaveErrorNotice(null);
     setIsJarModalOpen(true);
   };
 
@@ -252,23 +265,69 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
   };
 
   const handleSaveJarSettings = async () => {
+    const totalAllocated6Jars = tempJars.reduce((sum, j) => sum + j.allocatedAmount, 0);
+    const totalAllocatedCats = budgets.reduce((sum, b) => {
+      const raw = tempCatBudgets[b.id] ?? String(b.allocatedAmount || 0);
+      return sum + (Math.max(0, Number(raw.replace(/[^0-9]/g, '')) || 0));
+    }, 0);
+
+    if (totalAllocated6Jars > totalAvailableInWallets) {
+      setSaveErrorNotice(
+        `Tổng phân bổ 6 Hũ (${formatCurrency(totalAllocated6Jars)}) không được vượt quá số tiền hiện có trong ví (${formatCurrency(totalAvailableInWallets)}).`
+      );
+      return;
+    }
+    if (totalAllocatedCats > totalAvailableInWallets) {
+      setSaveErrorNotice(
+        `Tổng hạn mức các danh mục (${formatCurrency(totalAllocatedCats)}) không được vượt quá tiền hiện có trong ví (${formatCurrency(totalAvailableInWallets)}).`
+      );
+      return;
+    }
+    if (totalAllocated6Jars > 0 && totalAllocatedCats > totalAllocated6Jars) {
+      setSaveErrorNotice(
+        `Tổng hạn mức các danh mục (${formatCurrency(totalAllocatedCats)}) không được vượt quá tổng hạn mức 6 Hũ (${formatCurrency(totalAllocated6Jars)}).`
+      );
+      return;
+    }
+    setSaveErrorNotice(null);
     const incomeVal = parseFloat(jarModalIncome) || monthlyIncome;
 
     if (incomeVal !== user.monthlyIncome) {
-      dispatch(updateCurrentUserProfile({ monthlyIncome: incomeVal }));
+      dispatch(updateCurrentUserProfile({ monthlyIncome: incomeVal })); void saveAccountProfileOverride(user.id, { monthlyIncome: incomeVal });
     }
 
     await dispatch(updateAllJarsAsync(tempJars));
 
+    for (const b of budgets) {
+      const raw = tempCatBudgets[b.id];
+      if (raw !== undefined) {
+        const nextAmt = Math.max(0, Number(raw.replace(/[^0-9]/g, '')) || 0);
+        if (nextAmt !== b.allocatedAmount) {
+          await dispatch(
+            upsertBudgetAsync({
+              categoryId: b.categoryId,
+              categoryName: b.categoryName,
+              allocatedAmount: nextAmt,
+              color: b.color,
+            })
+          );
+        }
+      }
+    }
+
     setSaveSuccessNotice('Đã lưu thành công hạn mức 6 hũ theo túi tiền của bạn!');
     setTimeout(() => {
       setIsJarModalOpen(false);
-      setSaveSuccessNotice(null);
+      setSaveSuccessNotice(null); setSaveErrorNotice(null);
     }, 700);
   };
 
   const totalTempPercentage = tempJars.reduce((sum, j) => sum + j.percentage, 0);
   const totalTempAllocated = tempJars.reduce((sum, j) => sum + j.allocatedAmount, 0);
+  const totalTempCategoryAllocated = budgets.reduce((sum, b) => {
+    const raw = tempCatBudgets[b.id] ?? String(b.allocatedAmount || 0);
+    return sum + Math.max(0, Number(raw.replace(/[^0-9]/g, '')) || 0);
+  }, 0);
 
   return (
     <ScreenContainer>
@@ -856,7 +915,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             </View>
 
             {/* Thông báo lưu thành công */}
-            {saveSuccessNotice && (
+            {saveErrorNotice && (<View style={[styles.successBanner, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}><MaterialIcons name="error-outline" size={18} color="#B91C1C" /><Text style={[styles.successBannerText, { color: '#B91C1C' }]}>{saveErrorNotice}</Text></View>)} {saveSuccessNotice && (
               <View style={styles.successBanner}>
                 <MaterialIcons name="check-circle" size={18} color="#166534" />
                 <Text style={styles.successBannerText}>{saveSuccessNotice}</Text>
@@ -979,6 +1038,57 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
               </View>
 
               {/* Danh sách 6 Hũ tùy chỉnh */}
+              {budgets.length > 0 && (
+                <View style={{ marginBottom: Spacing.md }}>
+                  <Text style={[styles.groupTitleLabel, { color: theme.textSecondary, marginBottom: 8 }]}>
+                    HẠN MỨC & SỐ TIỀN THEO DANH MỤC ({budgets.length}):
+                  </Text>
+                  <View style={styles.jarsEditList}>
+                    {budgets.map((b) => (
+                      <View
+                        key={b.id}
+                        style={[
+                          styles.jarEditCard,
+                          { backgroundColor: theme.surface, borderColor: theme.border },
+                        ]}
+                      >
+                        <View style={styles.jarEditHeader}>
+                          <View style={styles.jarEditTitleRow}>
+                            <View style={[styles.jarMiniDot, { backgroundColor: b.color }]} />
+                            <Text style={[styles.jarEditName, { color: theme.textPrimary }]}>
+                              {b.categoryName}
+                            </Text>
+                          </View>
+                          <Text style={[styles.jarEditCurrentAmount, { color: theme.primary }]}>
+                            {formatCurrency(Number((tempCatBudgets[b.id] ?? String(b.allocatedAmount)).replace(/[^0-9]/g, '')) || 0)}
+                          </Text>
+                        </View>
+                        <View style={styles.amountInputRow}>
+                          <TextInput
+                            style={[
+                              styles.amountInput,
+                              { backgroundColor: theme.surfaceContainerLow, color: theme.textPrimary, borderColor: theme.border },
+                            ]}
+                            value={tempCatBudgets[b.id] ?? String(Math.round(b.allocatedAmount || 0))}
+                            onChangeText={(val) =>
+                              setTempCatBudgets((prev) => ({
+                                ...prev,
+                                [b.id]: val.replace(/[^0-9]/g, ''),
+                              }))
+                            }
+                            keyboardType="numeric"
+                            placeholder="Nhập số tiền hạn mức"
+                            placeholderTextColor={theme.textMuted}
+                          />
+                          <Text style={[styles.amountEquivalentPct, { color: theme.textMuted }]}>
+                            VNĐ / tháng
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              )}
               <View style={styles.jarsEditList}>
                 {tempJars.map((jar) => {
                   const jarTitle = getJarName(jar.code);
@@ -1066,7 +1176,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
                     {totalTempPercentage}% {totalTempPercentage === 100 ? '(Chuẩn 100%)' : '(Cần cân đối đủ 100%)'}
                   </Text>
                 </View>
+                <View style={styles.summaryFooterRow}>
+                  <Text style={[styles.summaryFooterLabel, { color: theme.textSecondary }]}>Tiền khả dụng trong ví:</Text>
+                  <Text style={[styles.summaryFooterValue, totalTempAllocated > totalAvailableInWallets ? { color: Colors.expense } : { color: Colors.income }]}>{formatCurrency(totalAvailableInWallets)}{totalTempAllocated > totalAvailableInWallets ? ' (Vượt số dư!)' : ''}</Text>
+                </View>
 
+                {budgets.length > 0 && (
+                  <View style={styles.summaryFooterRow}>
+                    <Text style={[styles.summaryFooterLabel, { color: theme.textSecondary }]}>
+                      Tổng hạn mức danh mục:
+                    </Text>
+                    <Text
+                      style={[
+                        styles.summaryFooterValue,
+                        (totalTempCategoryAllocated > totalAvailableInWallets || (totalTempAllocated > 0 && totalTempCategoryAllocated > totalTempAllocated)) && { color: Colors.expense },
+                      ]}
+                    >
+                      {formatCurrency(totalTempCategoryAllocated)}
+                      {totalTempCategoryAllocated > totalAvailableInWallets
+                        ? ' (Vượt ví!)'
+                        : totalTempAllocated > 0 && totalTempCategoryAllocated > totalTempAllocated
+                          ? ' (Vượt 6 Hũ!)'
+                          : ''}
+                    </Text>
+                  </View>
+                )}
                 <View style={styles.summaryFooterRow}>
                   <Text style={[styles.summaryFooterLabel, { color: theme.textSecondary }]}>
                     Tổng hạn mức 6 hũ:

@@ -14,9 +14,9 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { Colors, BorderRadius, Shadows, Spacing } from '../constants/theme';
 import { AuthApi, getAuthErrorMessage } from '../api/authApi';
 import { useAppDispatch } from '../redux/store';
-import { setCurrentUser } from '../redux/slices/authSlice';
+import { setCurrentUser, getSavedProfileForAccount } from '../redux/slices/authSlice';
 import { mockUser, mockUser2, mockAdminUser } from '../data/mockData';
-import { switchActiveAccountDatabase, getAccountProfileOverride } from '../services/database';
+import { switchActiveAccountDatabase, getAccountProfileOverride, getAccountSecuritySettings, saveAccountSecuritySettings } from '../services/database';
 import { loadTransactions } from '../redux/slices/expenseSlice';
 import { loadBudgets } from '../redux/slices/budgetSlice';
 import { loadWalletsAndJars } from '../redux/slices/walletSlice';
@@ -59,7 +59,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
   const performIsolatedLogin = async (userProfile: UserProfile) => {
     await switchActiveAccountDatabase(userProfile.id);
     const savedOverride = await getAccountProfileOverride(userProfile.id);
-    dispatch(setCurrentUser({ ...userProfile, ...savedOverride }));
+    const webSaved = getSavedProfileForAccount(userProfile.id);
+    dispatch(setCurrentUser({ ...userProfile, ...webSaved, ...savedOverride }));
     dispatch(loadTransactions());
     dispatch(loadBudgets());
     dispatch(loadWalletsAndJars());
@@ -86,6 +87,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ navigation }) => {
 
     try {
       const session = await AuthApi.login(cleanEmail, cleanPassword);
+      const localSec = await getAccountSecuritySettings(session.user.id);
+      if (session.user.pinCode || session.user.pinLockEnabled !== undefined) {
+        await saveAccountSecuritySettings(session.user.id, {
+          pinCode: session.user.pinCode || localSec.pinCode || '1234',
+          pinLockEnabled: Boolean(session.user.pinLockEnabled),
+          biometricEnabled: localSec.biometricEnabled,
+        });
+      }
       await performIsolatedLogin(buildUserProfile(session.user));
       showAppNotice('Đăng nhập thành công', `Chào mừng ${session.user.name} quay lại ExpenseMate.`, () => navigation.replace('Main'));
     } catch (error: any) {

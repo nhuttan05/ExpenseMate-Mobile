@@ -1,5 +1,6 @@
 import { apiClient } from './client';
 import {
+  Budget,
   DebtLoanItem,
   FinancialChallenge,
   JarEnvelope,
@@ -134,5 +135,23 @@ export const FinanceApi = {
 
   async resetAccountData(): Promise<void> {
     await apiClient.post('/sync/reset');
+  },
+
+  async listBudgets(): Promise<Budget[]> {
+    return unwrap(await apiClient.get<ApiResponse<Budget[]>>('/budgets'));
+  },
+
+  async upsertBudget(payload: {
+    categoryId: string;
+    categoryName?: string;
+    month: string;
+    allocatedAmount: number;
+    color: string;
+  }): Promise<Budget> {
+    return unwrap(await apiClient.post<ApiResponse<Budget>>('/budgets', payload));
+  },
+
+  async deleteBudget(id: string): Promise<void> {
+    await apiClient.delete(`/budgets/${id}`);
   },
 };

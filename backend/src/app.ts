@@ -26,7 +26,21 @@ app.disable('x-powered-by');
 app.use(helmet());
 app.use(cors({ origin: config.CLIENT_ORIGIN === '*' ? true : config.CLIENT_ORIGIN }));
 app.use(express.json({ limit: '1mb' }));
-app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: 'draft-8', legacyHeaders: false }));
+app.use(
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 2000,
+    skip: (req) => req.path === '/health' || req.path === '/api/v1/sync/state',
+    message: {
+      error: {
+        code: 'RATE_LIMITED',
+        message: 'Bạn thao tác quá nhanh, vui lòng đợi một lát rồi thử lại.',
+      },
+    },
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+  })
+);
 
 app.get('/health', async (_req, res, next) => {
   try {

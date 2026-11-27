@@ -86,13 +86,13 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
 
   const handleTitleChange = (text: string) => {
     setTitle(text);
-    if (text.trim().length >= 3) {
+    if (text.trim().length >= 2) {
       const predicted = AIService.predictCategory(text);
       if (predicted.type === type) {
         setSelectedCategory(predicted);
-        setSelectedJarCode(AIService.predictJarCode(predicted, text));
-        setAiSuggested(true);
       }
+      setSelectedJarCode(AIService.predictJarCode(predicted, text));
+      setAiSuggested(true);
     }
   };
 
@@ -368,7 +368,7 @@ export const AddTransactionScreen: React.FC<AddTransactionScreenProps> = ({ navi
                   ]}
                   onPress={() => {
                     setSelectedCategory(cat);
-                    if (cat.jarCode) setSelectedJarCode(cat.jarCode);
+                    setSelectedJarCode(AIService.predictJarCode(cat, title));
                   }}
                   activeOpacity={0.7}
                 >

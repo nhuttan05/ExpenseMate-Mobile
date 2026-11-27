@@ -79,7 +79,7 @@ const RealtimeSyncBridge: React.FC = () => {
     };
 
     syncOnce();
-    const timer = setInterval(syncOnce, 3000);
+    const timer = setInterval(syncOnce, 6000);
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') syncOnce();

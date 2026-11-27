@@ -35,12 +35,12 @@ import {
   updateCurrentUserProfile,
   toggleDarkMode,
 } from '../redux/slices/authSlice';
-import { loadTransactions } from '../redux/slices/expenseSlice';
+import { loadTransactions, setBalanceVisibility } from '../redux/slices/expenseSlice';
 import { loadBudgets } from '../redux/slices/budgetSlice';
 import { loadWalletsAndJars } from '../redux/slices/walletSlice';
 import { loadRecurringAndDebts } from '../redux/slices/recurringSlice';
 import { loadSimulationData } from '../redux/slices/simulationSlice';
-import { formatCurrency, getJarName } from '../utils/formatters';
+import { formatCurrency, getJarName, setDisplayCurrencyConfig } from '../utils/formatters';
 
 interface ProfileScreenProps {
   navigation: any;
@@ -329,7 +329,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
           if (nextPin === newPinCandidate) {
             const uid = currentUser?.id || initialUser.id;
             setUserPin(nextPin);
-            setPinLockEnabled(true);
+            setPinLockEnabled(true); if (getApiAccessToken()) { void AuthApi.updateSecurity({ pinCode: nextPin, pinLockEnabled: true }).catch(() => {}); }
             saveAccountSecuritySettings(uid, {
               pinCode: nextPin,
               pinLockEnabled: true,
@@ -440,7 +440,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
 
   const handleTogglePinLock = async (nextVal: boolean) => {
     const uid = currentUser?.id || initialUser.id;
-    setPinLockEnabled(nextVal);
+    setPinLockEnabled(nextVal); if (getApiAccessToken()) { void AuthApi.updateSecurity({ pinCode: userPin, pinLockEnabled: nextVal }).catch(() => {}); }
     await saveAccountSecuritySettings(uid, {
       pinCode: userPin,
       pinLockEnabled: nextVal,
@@ -755,7 +755,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
                     value={hideBalanceDefault}
                     onValueChange={(val) => {
                       setHideBalanceDefault(val);
-                      dispatch(updateCurrentUserProfile({ hideBalanceDefault: val }));
+                      dispatch(updateCurrentUserProfile({ hideBalanceDefault: val })); dispatch(setBalanceVisibility(!val)); void saveAccountProfileOverride(currentUser?.id || initialUser.id, { hideBalanceDefault: val });
                       showToast(val ? 'Đã bật ẩn số dư mặc định.' : 'Đã tắt ẩn số dư mặc định.');
                     }}
                     trackColor={{ false: Colors.border, true: theme.primary }}
@@ -1411,7 +1411,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.saveBtn, { backgroundColor: theme.primary }]}
                 onPress={() => {
-                  setCurrencyModalVisible(false);
+                  setDisplayCurrencyConfig(selectedCurrency, rates); setCurrencyModalVisible(false);
                   showToast(`✅ Đã áp dụng tiền tệ: ${selectedCurrency}`);
                 }}
               >

@@ -1113,6 +1113,49 @@ export const fetchAllBudgets = async (): Promise<Budget[]> => {
   }
 };
 
+export const upsertLocalBudget = async (budget: Budget): Promise<void> => {
+  await initDatabase();
+  const existingIdx = memoryBudgets.findIndex((b) => b.categoryId === budget.categoryId);
+  if (existingIdx !== -1) {
+    memoryBudgets[existingIdx] = budget;
+  } else {
+    memoryBudgets = [...memoryBudgets, budget];
+  }
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].budgets = [...memoryBudgets];
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
+  try {
+    await db.runAsync(
+      `INSERT OR REPLACE INTO budgets (id, categoryId, categoryName, allocatedAmount, spentAmount, month, color)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [budget.id, budget.categoryId, budget.categoryName, budget.allocatedAmount, budget.spentAmount, budget.month, budget.color]
+    );
+  } catch (err) {
+    console.error('Upsert budget failed:', err);
+  }
+};
+
+export const deleteLocalBudget = async (id: string): Promise<void> => {
+  await initDatabase();
+  memoryBudgets = memoryBudgets.filter((b) => b.id !== id);
+  if (accountStores[currentActiveUserId]) {
+    accountStores[currentActiveUserId].budgets = [...memoryBudgets];
+  }
+  if (!db || Platform.OS === 'web') {
+    saveWebStore();
+    return;
+  }
+  try {
+    await db.runAsync('DELETE FROM budgets WHERE id = ?', [id]);
+  } catch (err) {
+    console.error('Delete budget failed:', err);
+  }
+};
+
 // ==================== BACKUP & RESTORE & RESET ====================
 export interface DatabaseSnapshot {
   version: string;

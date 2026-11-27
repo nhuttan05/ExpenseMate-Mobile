@@ -1,11 +1,49 @@
+export type DisplayCurrency = 'VND' | 'USD' | 'EUR' | 'JPY';
+
+let currentDisplayCurrency: DisplayCurrency = 'VND';
+let currentExchangeRates: Record<string, number> = {
+  VND: 1,
+  USD: 25450,
+  EUR: 27100,
+  JPY: 165,
+};
+
+export const setDisplayCurrencyConfig = (
+  currency: DisplayCurrency,
+  rates?: Record<string, number>
+) => {
+  currentDisplayCurrency = currency;
+  if (rates) {
+    currentExchangeRates = { ...currentExchangeRates, ...rates };
+  }
+};
+
+export const getDisplayCurrency = (): DisplayCurrency => currentDisplayCurrency;
+
 /**
- * Format currency number to Vietnamese Dong format (e.g. 124.500.000 đ)
+ * Format currency number to selected currency (default VND)
  */
 export const formatCurrency = (amount: number, showSymbol = true): string => {
-  const formatted = Math.abs(amount)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return showSymbol ? `${formatted} đ` : formatted;
+  const abs = Math.abs(amount);
+  if (currentDisplayCurrency === 'VND') {
+    const formatted = Math.round(abs)
+      .toString()
+      .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+    return showSymbol ? `${formatted} đ` : formatted;
+  }
+
+  const rate = currentExchangeRates[currentDisplayCurrency] || 1;
+  const converted = abs / rate;
+  if (currentDisplayCurrency === 'JPY') {
+    const formatted = Math.round(converted).toLocaleString('en-US');
+    return showSymbol ? `¥${formatted}` : formatted;
+  }
+  const formatted = converted.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const symbol = currentDisplayCurrency === 'USD' ? '$' : '€';
+  return showSymbol ? `${symbol}${formatted}` : formatted;
 };
 
 /**

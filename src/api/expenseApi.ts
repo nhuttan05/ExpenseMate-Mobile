@@ -42,16 +42,23 @@ export interface FinancialTip {
  */
 export const getExchangeRates = async (): Promise<Record<string, number>> => {
   try {
-    // Attempting real public rates or mock endpoint
+    // Attempting real public rates (base USD -> normalize to VND per 1 unit)
     const response = await apiClient.get<ExchangeRateResponse>('https://open.er-api.com/v6/latest/USD');
-    if (response.data && response.data.rates) {
-      return response.data.rates;
+    const raw = response.data?.rates;
+    if (raw && raw.VND) {
+      const vndPerUsd = raw.VND;
+      return {
+        USD: Math.round(vndPerUsd),
+        EUR: raw.EUR ? Math.round(vndPerUsd / raw.EUR) : 27100,
+        JPY: raw.JPY ? Math.round(vndPerUsd / raw.JPY) : 165,
+        VND: 1,
+      };
     }
   } catch {
     console.log('[API] Using local fallback exchange rates');
   }
 
-  // Reliable fallback values (USD, EUR, JPY to VND)
+  // Reliable fallback values (VND per 1 unit)
   return {
     USD: 25450,
     EUR: 27100,

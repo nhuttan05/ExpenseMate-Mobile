@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { createTokens, getUserById, loginUser, registerUser, revokeRefreshToken, verifyRefreshToken } from '../auth';
+import { createTokens, getUserById, loginUser, registerUser, revokeRefreshToken, updateUserSecuritySettings, verifyRefreshToken } from '../auth';
 import { ApiError } from '../errors';
 import { requireAuth } from '../middleware/auth.middleware';
 
@@ -58,6 +58,18 @@ router.get('/me', requireAuth, async (req, res, next) => {
   try {
     const user = await getUserById(req.user!.id);
     res.json({ data: user });
+  } catch (error) { next(error); }
+});
+
+router.patch('/security', requireAuth, async (req, res, next) => {
+  try {
+    const parsed = z.object({
+      pinCode: z.string().regex(/^\d{4,6}$/, 'Mã PIN phải gồm 4-6 chữ số.').optional(),
+      pinLockEnabled: z.boolean().optional(),
+    }).safeParse(req.body);
+    if (!parsed.success) throw validationError(parsed);
+    const updated = await updateUserSecuritySettings(req.user!.id, parsed.data);
+    res.json({ data: updated });
   } catch (error) { next(error); }
 });
 

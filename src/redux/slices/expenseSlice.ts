@@ -5,6 +5,7 @@ import { mockUser } from '../../data/mockData';
 import { ApiService } from '../../services/apiService';
 import { fetchRemoteTransactions } from '../../api/expenseApi';
 import { getApiAccessToken } from '../../api/client';
+import { getSavedProfileForAccount, setCurrentUser } from './authSlice';
 
 interface ExpenseState {
   transactions: Transaction[];
@@ -117,6 +118,9 @@ export const expenseSlice = createSlice({
     toggleBalanceVisibility: (state) => {
       state.isBalanceVisible = !state.isBalanceVisible;
     },
+    setBalanceVisibility: (state, action: PayloadAction<boolean>) => {
+      state.isBalanceVisible = action.payload;
+    },
     setFilterType: (state, action: PayloadAction<'ALL' | 'EXPENSE' | 'INCOME'>) => {
       state.filterType = action.payload;
     },
@@ -126,6 +130,11 @@ export const expenseSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
+      .addCase(setCurrentUser, (state, action) => {
+        const saved = getSavedProfileForAccount(action.payload.id);
+        const hideDefault = action.payload.hideBalanceDefault ?? saved.hideBalanceDefault ?? false;
+        state.isBalanceVisible = !hideDefault;
+      })
       .addCase(loadTransactions.pending, (state) => {
         state.loading = true;
       })
@@ -172,5 +181,5 @@ export const expenseSlice = createSlice({
   },
 });
 
-export const { toggleBalanceVisibility, setFilterType, setSearchQuery } = expenseSlice.actions;
+export const { toggleBalanceVisibility, setBalanceVisibility, setFilterType, setSearchQuery } = expenseSlice.actions;
 export default expenseSlice.reducer;

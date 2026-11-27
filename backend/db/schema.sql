@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS users (
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS active_session_id VARCHAR(120);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS sync_version BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_code VARCHAR(12);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_lock_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- Demo account used by the mobile login form.
 -- Password: Password123!

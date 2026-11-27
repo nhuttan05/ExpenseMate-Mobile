@@ -156,20 +156,92 @@ export const AIService = {
   },
 
   /**
-   * Gợi ý Hũ JARS tương ứng
+   * Gợi ý Hũ JARS tương ứng thông minh từ nội dung khoản chi & danh mục
    */
   predictJarCode: (category: Category, title: string): JarCode => {
-    if (category.jarCode) return category.jarCode;
-    const lower = title.toLowerCase();
-    if (lower.includes('tiết kiệm') || lower.includes('laptop') || lower.includes('xe') || lower.includes('du lịch')) {
+    const lower = (title || '').toLowerCase();
+
+    if (
+      lower.includes('tiết kiệm') ||
+      lower.includes('tích lũy') ||
+      lower.includes('dài hạn') ||
+      lower.includes('laptop') ||
+      lower.includes('điện thoại') ||
+      lower.includes('mua xe') ||
+      lower.includes('mua nhà') ||
+      lower.includes('du lịch')
+    ) {
       return 'LTSS';
     }
-    if (lower.includes('biếu') || lower.includes('từ thiện') || lower.includes('mừng cưới')) {
+    if (
+      lower.includes('biếu') ||
+      lower.includes('từ thiện') ||
+      lower.includes('mừng cưới') ||
+      lower.includes('quyên góp') ||
+      lower.includes('cho đi') ||
+      lower.includes('quà tặng')
+    ) {
       return 'GIVE';
     }
-    if (category.id === 'cat_cafe' || category.id === 'cat_shopping') return 'PLAY';
+    if (
+      lower.includes('chứng khoán') ||
+      lower.includes('cổ phiếu') ||
+      lower.includes('đầu tư') ||
+      lower.includes('vàng') ||
+      lower.includes('sinh lời') ||
+      lower.includes('crypto')
+    ) {
+      return 'FFA';
+    }
+    if (
+      lower.includes('sách') ||
+      lower.includes('học') ||
+      lower.includes('khóa học') ||
+      lower.includes('tiếng anh') ||
+      lower.includes('học phí') ||
+      lower.includes('seminar')
+    ) {
+      return 'EDU';
+    }
+    if (
+      lower.includes('game') ||
+      lower.includes('free fire') ||
+      lower.includes('liên quân') ||
+      lower.includes('quần áo') ||
+      lower.includes('giày') ||
+      lower.includes('shopee') ||
+      lower.includes('lazada') ||
+      lower.includes('cafe') ||
+      lower.includes('cà phê') ||
+      lower.includes('trà sữa') ||
+      lower.includes('xem phim') ||
+      lower.includes('giải trí') ||
+      lower.includes('mỹ phẩm')
+    ) {
+      return 'PLAY';
+    }
+    if (
+      lower.includes('ăn') ||
+      lower.includes('cơm') ||
+      lower.includes('phở') ||
+      lower.includes('chợ') ||
+      lower.includes('siêu thị') ||
+      lower.includes('điện') ||
+      lower.includes('nước') ||
+      lower.includes('tiền nhà') ||
+      lower.includes('tiền trọ') ||
+      lower.includes('xăng') ||
+      lower.includes('thuốc') ||
+      lower.includes('khám bệnh')
+    ) {
+      return 'NEC';
+    }
+
+    if (category.jarCode) return category.jarCode;
+    if (category.id === 'cat_cafe' || category.id === 'cat_shopping' || category.id === 'cat_entertainment') return 'PLAY';
     if (category.id === 'cat_education') return 'EDU';
     if (category.id === 'cat_investment') return 'FFA';
+    if (category.id === 'cat_give') return 'GIVE';
     return 'NEC';
   },
 

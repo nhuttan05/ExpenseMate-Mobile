@@ -9,10 +9,15 @@ export interface PublicUser {
   id: string;
   name: string;
   email: string;
+  pinCode?: string | null;
+  pinLockEnabled?: boolean;
 }
 
 interface UserRow extends PublicUser {
   password_hash: string;
+  pin_code?: string | null;
+  pin_lock_enabled?: boolean | null;
+  active_session_id?: string | null;
 }
 
 interface RefreshTokenRow {
@@ -21,7 +26,13 @@ interface RefreshTokenRow {
   revoked_at: Date | null;
 }
 
-const publicUser = (user: PublicUser): PublicUser => ({ id: user.id, name: user.name, email: user.email });
+const publicUser = (user: any): PublicUser => ({
+  id: user.id,
+  name: user.name,
+  email: user.email,
+  pinCode: user.pin_code ?? user.pinCode ?? null,
+  pinLockEnabled: Boolean(user.pin_lock_enabled ?? user.pinLockEnabled ?? false),
+});
 const hashToken = (token: string) => crypto.createHash('sha256').update(token).digest('hex');
 
 const signToken = (payload: Record<string, string>, secret: string, expiresIn: string) =>
@@ -79,8 +90,8 @@ export const verifyRefreshToken = async (token: string): Promise<PublicUser> => 
     throw new ApiError(401, 'SESSION_REPLACED', 'Tài khoản đã đăng nhập trên thiết bị khác hoặc phiên đã kết thúc.');
   }
 
-  const userResult = await query<PublicUser & { active_session_id?: string | null }>(
-    'SELECT id, name, email, active_session_id FROM users WHERE id = $1',
+  const userResult = await query<UserRow>(
+    'SELECT id, name, email, pin_code, pin_lock_enabled, active_session_id FROM users WHERE id = $1',
     [decoded.sub]
   );
   const user = userResult.rows[0];
@@ -94,7 +105,10 @@ export const verifyRefreshToken = async (token: string): Promise<PublicUser> => 
 export const registerUser = async (name: string, email: string, password: string): Promise<PublicUser> => {
   const passwordHash = await bcrypt.hash(password, 12);
   try {
-    const result = await query<PublicUser>('INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, name, email', [name, email, passwordHash]);
+    const result = await query<UserRow>(
+      'INSERT INTO users (name, email, password_hash) VALUES ($1, $2, $3) RETURNING id, name, email, pin_code, pin_lock_enabled',
+      [name, email, passwordHash]
+    );
     return publicUser(result.rows[0]);
   } catch (error: any) {
     if (error?.code === '23505') throw new ApiError(409, 'EMAIL_ALREADY_EXISTS', 'Email đã được đăng ký.');
@@ -103,7 +117,7 @@ export const registerUser = async (name: string, email: string, password: string
 };
 
 export const loginUser = async (email: string, password: string): Promise<PublicUser> => {
-  const result = await query<UserRow>('SELECT id, name, email, password_hash FROM users WHERE email = $1', [email]);
+  const result = await query<UserRow>('SELECT id, name, email, password_hash, pin_code, pin_lock_enabled FROM users WHERE email = $1', [email]);
   const user = result.rows[0];
   if (!user || !(await bcrypt.compare(password, user.password_hash))) {
     throw new ApiError(401, 'INVALID_CREDENTIALS', 'Email hoặc mật khẩu không đúng.');
@@ -112,8 +126,25 @@ export const loginUser = async (email: string, password: string): Promise<Public
 };
 
 export const getUserById = async (id: string): Promise<PublicUser> => {
-  const result = await query<PublicUser>('SELECT id, name, email FROM users WHERE id = $1', [id]);
+  const result = await query<UserRow>('SELECT id, name, email, pin_code, pin_lock_enabled FROM users WHERE id = $1', [id]);
   const user = result.rows[0];
   if (!user) throw new ApiError(404, 'USER_NOT_FOUND', 'Không tìm thấy tài khoản.');
   return publicUser(user);
+};
+
+export const updateUserSecuritySettings = async (
+  userId: string,
+  payload: { pinCode?: string; pinLockEnabled?: boolean }
+): Promise<PublicUser> => {
+  const current = await query<UserRow>('SELECT id, name, email, pin_code, pin_lock_enabled FROM users WHERE id = $1', [userId]);
+  if (!current.rows[0]) throw new ApiError(404, 'USER_NOT_FOUND', 'Không tìm thấy tài khoản.');
+  const nextPin = payload.pinCode !== undefined ? payload.pinCode : current.rows[0].pin_code || '1234';
+  const nextEnabled =
+    payload.pinLockEnabled !== undefined ? payload.pinLockEnabled : Boolean(current.rows[0].pin_lock_enabled);
+  const updated = await query<UserRow>(
+    `UPDATE users SET pin_code = $1, pin_lock_enabled = $2, updated_at = NOW()
+     WHERE id = $3 RETURNING id, name, email, pin_code, pin_lock_enabled`,
+    [nextPin, nextEnabled, userId]
+  );
+  return publicUser(updated.rows[0]);
 };

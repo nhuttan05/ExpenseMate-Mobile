@@ -18,8 +18,9 @@ const normalizeMonth = (value: unknown): string => {
 
 const budgetSchema = z.object({
   categoryId: z.string().trim().min(1).max(80),
+  categoryName: z.string().trim().min(1).max(120).optional(),
   month: z.string().trim().min(1).default(() => new Date().toISOString().slice(0, 7)),
-  allocatedAmount: z.coerce.number().nonnegative().finite(),
+  allocatedAmount: z.coerce.number().nonnegative().finite().default(0),
   color: z.string().trim().max(20).default('#2563EB'),
 });
 const validationError = (result: { success: false; error: z.ZodError }) =>
@@ -63,10 +64,25 @@ router.post('/', async (req, res, next) => {
     if (!parsed.success) throw validationError(parsed);
     const data = parsed.data;
     const month = normalizeMonth(data.month);
-    await assertCategory(req.user!.id, data.categoryId);
+    if (data.categoryName) {
+      await query(
+        `INSERT INTO categories (id, user_id, name, icon, color, background_color, type)
+         VALUES ($1, $2, $3, 'label', $4, '#F1F5F9', 'EXPENSE')
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, updated_at = NOW()`,
+        [data.categoryId, req.user!.id, data.categoryName, data.color]
+      );
+    } else {
+      await assertCategory(req.user!.id, data.categoryId);
+    }
     const result = await query(
       `INSERT INTO budgets (user_id, category_id, month, allocated_amount, color)
-       VALUES ($1, $2, $3::date, $4, $5) RETURNING id`,
+       VALUES ($1, $2, $3::date, $4, $5)
+       ON CONFLICT (user_id, category_id, month) DO UPDATE SET
+         allocated_amount = EXCLUDED.allocated_amount,
+         color = EXCLUDED.color,
+         deleted_at = NULL,
+         updated_at = NOW()
+       RETURNING id`,
       [req.user!.id, data.categoryId, month, data.allocatedAmount, data.color]
     );
     const budget = await query(`${budgetSelect} WHERE b.id=$1`, [result.rows[0].id]);

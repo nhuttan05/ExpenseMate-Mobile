@@ -4,6 +4,8 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
+  pinCode?: string | null;
+  pinLockEnabled?: boolean;
 }
 
 export interface AuthSession {
@@ -57,6 +59,11 @@ export const AuthApi = {
   async requestPasswordReset(email: string): Promise<string> {
     const response = await apiClient.post<ApiResponse<{ message: string }>>('/auth/forgot-password', { email });
     return response.data.data.message;
+  },
+
+  async updateSecurity(payload: { pinCode?: string; pinLockEnabled?: boolean }): Promise<AuthUser> {
+    const response = await apiClient.patch<ApiResponse<AuthUser>>('/auth/security', payload);
+    return response.data.data;
   },
 
   getAccessToken: () => currentSession?.accessToken || null,
