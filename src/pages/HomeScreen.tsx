@@ -915,7 +915,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({ navigation }) => {
             </View>
 
             {/* Thông báo lưu thành công */}
-            {saveErrorNotice && (<View style={[styles.successBanner, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}><MaterialIcons name="error-outline" size={18} color="#B91C1C" /><Text style={[styles.successBannerText, { color: '#B91C1C' }]}>{saveErrorNotice}</Text></View>)} {saveSuccessNotice && (
+            {Boolean(saveErrorNotice) && (
+              <View style={[styles.successBanner, { backgroundColor: '#FEE2E2', borderColor: '#FCA5A5' }]}>
+                <MaterialIcons name="error-outline" size={18} color="#B91C1C" />
+                <Text style={[styles.successBannerText, { color: '#B91C1C' }]}>{saveErrorNotice}</Text>
+              </View>
+            )}
+            {Boolean(saveSuccessNotice) && (
               <View style={styles.successBanner}>
                 <MaterialIcons name="check-circle" size={18} color="#166534" />
                 <Text style={styles.successBannerText}>{saveSuccessNotice}</Text>
